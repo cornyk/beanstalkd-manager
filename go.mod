@@ -6,7 +6,7 @@ require (
 	github.com/wailsapp/wails/v2 v2.17.2
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/crypto v0.57.0
-	golang.org/x/text v0.42.0
+	golang.org/x/text v0.45.0
 )
 
 require (
