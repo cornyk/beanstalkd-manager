@@ -102,4 +102,8 @@ jobs:
         run: |
           ls -lh dist
           (cd dist && sha256sum * > SHA256SUMS.txt)
+          # A tag that was moved to another commit replaces its release.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --yes
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
