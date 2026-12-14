@@ -189,7 +189,7 @@ scripts/build.sh linux && scripts/gui-smoke.sh /tmp/shots   # 在 Xvfb 中运行
 - 任务列表是从估算的最新 ID 往前扫描得到的（见“任务是怎么列出来的”）。
 - 编辑、移动和单个任务的 Bury 需要 beanstalkd 1.12 或更新版本（`reserve-job`），旧版本会返回 `UNKNOWN_COMMAND`。
 - 每个连接只支持一个跳板机，不读取 `ProxyJump` 链和 `~/.ssh/config`；Windows 上不使用 SSH agent。
-- 超过 400 KB 的内容不做语法高亮；十六进制视图只显示前 256 KB。
+- 大任务：协议只能整个读取任务内容，所以任务列表每页最多读取约 4 MB 用于预览；任务详情每种格式最多显示 256 KB（128 KB 以内做语法高亮）；超过 1 MB 的任务不能在程序里编辑。完整内容可以保存到文件查看。
 
 ## 许可证
 

@@ -604,6 +604,85 @@ func TestIntegrationPoolDropsStaleConns(t *testing.T) {
 	}
 }
 
+// MoveMany and BuryMany do what Replace and BuryJob do, for many jobs at once.
+func TestIntegrationMoveManyAndBuryMany(t *testing.T) {
+	p, tube := server(t)
+	target := tube + "-moved"
+	do(t, p, func(ctx context.Context, c *Conn) error {
+		ready := put(t, ctx, c, tube, 7, 0, "r")
+		delayed := put(t, ctx, c, tube, 8, 600, "d")
+		buried := bury(t, ctx, c, tube, "b")
+		empty := put(t, ctx, c, tube, 9, 0, "")
+		held := put(t, ctx, c, tube, 1, 0, "held")
+		w, err := p.Open(ctx)
+		if err != nil {
+			return err
+		}
+		defer w.Close()
+		if _, err := w.ReserveJob(ctx, held); err != nil {
+			return err
+		}
+		missing := uint64(999_999_999)
+
+		newIDs, failed, err := c.MoveMany(ctx, []uint64{ready, delayed, buried, empty, held, missing}, target)
+		if err != nil {
+			return err
+		}
+		if len(newIDs) != 4 || !errors.Is(failed[held], ErrReserved) || !errors.Is(failed[missing], ErrNotFound) || len(failed) != 2 {
+			return fmt.Errorf("MoveMany: new %v, failed %v", newIDs, failed)
+		}
+		want := map[uint64]struct {
+			state string
+			pri   uint32
+			body  string
+		}{ready: {StateReady, 7, "r"}, delayed: {StateDelayed, 8, "d"}, buried: {StateBuried, 10, "b"}, empty: {StateReady, 9, ""}}
+		for old, w := range want {
+			if _, err := c.StatsJob(ctx, old); !errors.Is(err, ErrNotFound) {
+				return fmt.Errorf("old job %d still exists", old)
+			}
+			st, err := c.StatsJob(ctx, newIDs[old])
+			if err != nil {
+				return err
+			}
+			j, err := c.Peek(ctx, newIDs[old])
+			if err != nil {
+				return err
+			}
+			if st.Tube != target || st.State != w.state || st.Pri != w.pri || string(j.Body) != w.body {
+				return fmt.Errorf("moved %d: %+v %q", old, st, j.Body)
+			}
+			if w.state == StateDelayed && st.TimeLeft < 590 {
+				return fmt.Errorf("delay not kept: %d", st.TimeLeft)
+			}
+		}
+		if st, _ := c.StatsJob(ctx, held); st == nil || st.Tube != tube || st.State != StateReserved {
+			return fmt.Errorf("a reserved job must stay untouched: %+v", st)
+		}
+		w.Close()
+
+		// BuryMany: ready and delayed get buried, buried stays, missing fails.
+		r2 := put(t, ctx, c, target, 3, 0, "r2")
+		d2 := put(t, ctx, c, target, 4, 300, "d2")
+		failed, err = c.BuryMany(ctx, []uint64{r2, d2, newIDs[buried], missing})
+		if err != nil || len(failed) != 1 || !errors.Is(failed[missing], ErrNotFound) {
+			return fmt.Errorf("BuryMany: %v, %v", failed, err)
+		}
+		for _, id := range []uint64{r2, d2, newIDs[buried]} {
+			if st, _ := c.StatsJob(ctx, id); st == nil || st.State != StateBuried {
+				return fmt.Errorf("job %d not buried: %+v", id, st)
+			}
+		}
+		for _, tb := range []string{tube, target} {
+			for _, st := range []string{StateReady, StateDelayed, StateBuried} {
+				if _, err := c.Clear(ctx, tb, st, 100, nil); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
 func TestIntegrationPoolDropsBrokenConns(t *testing.T) {
 	p, _ := server(t)
 	ctx := context.Background()

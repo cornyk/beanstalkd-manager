@@ -111,6 +111,10 @@ type ListRequest struct {
 	// the newest job.
 	Below uint64 `json:"below"`
 	Limit int    `json:"limit"`
+	// Want, when above 0, is how many matching jobs the statistics say are
+	// still to be found: the scan stops once it has them, instead of looking
+	// through older IDs in vain.
+	Want int `json:"want"`
 }
 
 // JobPage is one page of jobs, newest first.
@@ -150,6 +154,9 @@ func (a *App) ListJobs(name string, req ListRequest) (*JobPage, error) {
 		return nil, badTube(req.Tube)
 	}
 	limit := min(max(req.Limit, 1), maxPageSize)
+	if req.Want > 0 {
+		limit = min(limit, req.Want)
+	}
 	page := &JobPage{Jobs: []JobRow{}}
 	err := a.do(name, false, func(ctx context.Context, c *beanstalk.Conn) error {
 		below := req.Below
@@ -202,25 +209,31 @@ func (a *App) ListJobs(name string, req ListRequest) (*JobPage, error) {
 const previewBudget = 4 << 20
 
 // peekPreviews returns the start of each body and its full size, fetching
-// bodies in small batches until previewBudget is spent. Jobs it did not fetch
-// are missing from both maps; jobs that disappeared are in neither either, but
-// reported in gone.
+// bodies in batches until previewBudget is spent. The first batch is small;
+// later ones are sized from the bodies seen so far, so that small jobs need
+// few round trips and large ones do not overshoot the budget. Jobs it did not
+// fetch are missing from both maps; jobs that disappeared are listed in gone.
 func peekPreviews(ctx context.Context, c *beanstalk.Conn, ids []uint64) (heads map[uint64][]byte, sizes map[uint64]int, gone map[uint64]bool, err error) {
 	heads, sizes, gone = map[uint64][]byte{}, map[uint64]int{}, map[uint64]bool{}
-	spent := 0
-	for start := 0; start < len(ids) && spent < previewBudget; start += previewBatch {
-		batch := ids[start:min(start+previewBatch, len(ids))]
-		bodies, err := c.PeekMany(ctx, batch, 0)
+	spent, seen, batch := 0, 0, previewBatch
+	for start := 0; start < len(ids) && spent < previewBudget; start += batch {
+		if seen > 0 {
+			avg := max(spent/seen, 1)
+			batch = min(max((previewBudget-spent)/avg, 1), maxPageSize)
+		}
+		part := ids[start:min(start+batch, len(ids))]
+		bodies, err := c.PeekMany(ctx, part, 0)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		for _, id := range batch {
+		for _, id := range part {
 			b, ok := bodies[id]
 			if !ok {
 				gone[id] = true
 				continue
 			}
 			spent += len(b)
+			seen++
 			sizes[id] = len(b)
 			heads[id] = b[:min(len(b), 4*previewLen)]
 		}
@@ -473,9 +486,27 @@ func (a *App) KickJobs(name string, ids []uint64) (*BulkResult, error) {
 
 // BuryJobs buries ready or delayed jobs.
 func (a *App) BuryJobs(name string, ids []uint64) (*BulkResult, error) {
-	return a.eachJob(name, ids, func(ctx context.Context, c *beanstalk.Conn, id uint64) error {
-		return c.BuryJob(ctx, id)
+	res := &BulkResult{Failed: []BulkFailed{}}
+	err := a.do(name, true, func(ctx context.Context, c *beanstalk.Conn) error {
+		failed, err := c.BuryMany(ctx, ids)
+		if err != nil {
+			return err
+		}
+		res.collect(ids, failed)
+		return nil
 	})
+	return res, err
+}
+
+// collect fills r from the per-job errors of a bulk change of ids.
+func (r *BulkResult) collect(ids []uint64, failed map[uint64]error) {
+	for _, id := range ids {
+		if err, ok := failed[id]; ok {
+			r.fail(id, jobError(id, err))
+		} else {
+			r.Done++
+		}
+	}
 }
 
 // MoveJobs moves jobs to another tube, keeping their state.
@@ -484,25 +515,13 @@ func (a *App) MoveJobs(name string, ids []uint64, tube string) (*BulkResult, err
 	if !beanstalk.ValidTube(tube) {
 		return nil, badTube(tube)
 	}
-	return a.eachJob(name, ids, func(ctx context.Context, c *beanstalk.Conn, id uint64) error {
-		newID, err := c.Replace(ctx, id, beanstalk.Rewrite{Tube: &tube})
-		return replaceError(id, newID, err)
-	})
-}
-
-func (a *App) eachJob(name string, ids []uint64, fn func(ctx context.Context, c *beanstalk.Conn, id uint64) error) (*BulkResult, error) {
 	res := &BulkResult{Failed: []BulkFailed{}}
 	err := a.do(name, true, func(ctx context.Context, c *beanstalk.Conn) error {
-		for _, id := range ids {
-			if err := fn(ctx, c, id); err != nil {
-				if c.Broken() {
-					return err
-				}
-				res.fail(id, jobError(id, err))
-				continue
-			}
-			res.Done++
+		_, failed, err := c.MoveMany(ctx, ids, tube)
+		if err != nil {
+			return err
 		}
+		res.collect(ids, failed)
 		return nil
 	})
 	return res, err

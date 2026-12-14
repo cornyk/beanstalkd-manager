@@ -325,10 +325,18 @@ func (c *Conn) PeekMany(ctx context.Context, ids []uint64, limit int) (map[uint6
 
 // pipelineBatch bounds the requests in flight, so that neither side's
 // socket buffers fill up while the other is still writing.
-const pipelineBatch = 1024
+const pipelineBatch = 2048
 
 // pipeline sends n requests in batches and hands each reply to handle, in order.
 func (c *Conn) pipeline(ctx context.Context, n int, line func(i int) (string, error), handle func(i int, r reply) error) error {
+	return c.pipelineBodies(ctx, n, func(i int) (string, []byte, error) {
+		l, err := line(i)
+		return l, nil, err
+	}, handle)
+}
+
+// pipelineBodies is pipeline for requests that may carry a body (put).
+func (c *Conn) pipelineBodies(ctx context.Context, n int, line func(i int) (string, []byte, error), handle func(i int, r reply) error) error {
 	if c.broken {
 		return fmt.Errorf("connection closed")
 	}
@@ -336,13 +344,13 @@ func (c *Conn) pipeline(ctx context.Context, n int, line func(i int) (string, er
 	for start := 0; start < n; start += pipelineBatch {
 		end := min(start+pipelineBatch, n)
 		for i := start; i < end; i++ {
-			l, err := line(i)
+			l, body, err := line(i)
 			if err != nil {
 				// Nothing of this batch has been flushed yet: drop it.
 				c.w.Reset(c.nc)
 				return err
 			}
-			c.send(l, nil)
+			c.send(l, body)
 		}
 		if err := c.w.Flush(); err != nil {
 			return c.fail(ctx, err)

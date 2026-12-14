@@ -124,9 +124,9 @@ func (a *App) ClearTube(name, tube, state string) (string, error) {
 }
 
 // clearByScan is the count above which clear finds the jobs by scanning IDs
-// (pipelined, a few round trips per thousand jobs) instead of peeking one
+// (pipelined, a few round trips per thousands of IDs) instead of peeking one
 // job at a time (two round trips per job, slow through a tunnel).
-const clearByScan = 200
+const clearByScan = 20
 
 func clear(ctx context.Context, c *beanstalk.Conn, tube, state string, progress progressFunc) (int64, error) {
 	st, err := c.StatsTube(ctx, tube)
@@ -146,7 +146,8 @@ func clear(ctx context.Context, c *beanstalk.Conn, tube, state string, progress 
 		below++
 		match := func(j *beanstalk.JobStats) bool { return j.Tube == tube && j.State == state }
 		for below > 0 && deleted < total {
-			res, err := c.Scan(ctx, below, match, 1000, 1<<20)
+			// Stop as soon as every job the statistics counted is found.
+			res, err := c.Scan(ctx, below, match, int(min(1000, total-deleted)), 1<<20)
 			if err != nil {
 				return deleted, err
 			}

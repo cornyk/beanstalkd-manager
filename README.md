@@ -242,8 +242,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
   (`reserve-job`); older servers answer `UNKNOWN_COMMAND`.
 - One jump host per connection; `ProxyJump` chains and `~/.ssh/config` are not read.
   The SSH agent is not used on Windows.
-- Bodies over 400 KB are shown without syntax highlighting; the hex view shows the
-  first 256 KB.
+- Large jobs: a list page reads at most about 4 MB of bodies for its previews (the
+  protocol only sends whole bodies), the job panel shows at most 256 KB per view
+  (highlighted up to 128 KB), and jobs over 1 MB cannot be edited in the app. Save
+  the body to a file to see all of it.
 
 ## License
 

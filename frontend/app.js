@@ -369,7 +369,10 @@ document.addEventListener('alpine:init', () => {
         const startLen = this.jobs.length;
         const started = Date.now();
         for (let round = 0; ; round++) {
-          const page = await api.ListJobs(conn, { tube, state, below: more || round > 0 ? this.next : 0, limit: PAGE });
+          // Want: how many jobs the statistics say are still to be found, so
+          // the backend stops scanning once it has them.
+          const want = Math.max(this.expected - this.jobs.length, 0);
+          const page = await api.ListJobs(conn, { tube, state, below: more || round > 0 ? this.next : 0, limit: PAGE, want });
           if (seq !== this.scanSeq) return;
           if (!more && round === 0) this.newest = page.newest;
           const seen = new Set(this.jobs.map((j) => j.id));
@@ -600,9 +603,12 @@ document.addEventListener('alpine:init', () => {
     async toggleConsole() {
       this.consoleOpen = !this.consoleOpen;
       if (this.consoleOpen) {
+        const conn = this.conn;
         try {
-          this.consoleState = await api.ConsoleState(this.conn);
-          if (this.consoleState.busy) this.consoleBusy = true;
+          const st = await api.ConsoleState(conn);
+          if (conn !== this.conn) return;
+          this.consoleState = st;
+          if (st.busy) this.consoleBusy = true;
         } catch (e) { this.toast(errText(e), 'err'); }
         this.$nextTick(() => this.$refs.conInput?.focus());
       }
@@ -640,9 +646,11 @@ document.addEventListener('alpine:init', () => {
       this.consoleBusy = true;
       this.scrollConsole();
       const entry = this.consoleLog[this.consoleLog.length - 1];
+      const conn = this.conn;
       try {
-        const r = await api.ConsoleSend(this.conn, line, needsBody ? this.consoleBody : '', 'text');
-        if (!r) return;
+        const r = await api.ConsoleSend(conn, line, needsBody ? this.consoleBody : '', 'text');
+        // The user may have switched to another connection meanwhile.
+        if (!r || conn !== this.conn) return;
         entry.reply = r.reply + (r.millis >= 100 ? `  (${r.millis} ms)` : '');
         entry.cls = /^(INSERTED|USING|WATCHING|RESERVED|FOUND|OK|DELETED|RELEASED|BURIED|TOUCHED|KICKED|PAUSED)\b/.test(r.reply) ? 'ok' : 'err';
         entry.data = r.data;
@@ -651,10 +659,11 @@ document.addEventListener('alpine:init', () => {
         if (needsBody && entry.cls === 'ok') this.consoleBody = '';
         if (WRITE_VERBS.includes(line.split(/\s+/)[0])) this.refreshOverview(true);
       } catch (err) {
+        if (conn !== this.conn) return;
         entry.error = errText(err);
-        try { this.consoleState = await api.ConsoleState(this.conn); } catch (e2) { /* shown above */ }
+        try { this.consoleState = await api.ConsoleState(conn); } catch (e2) { /* shown above */ }
       } finally {
-        this.consoleBusy = false;
+        if (conn === this.conn) this.consoleBusy = false;
         this.scrollConsole();
         this.$nextTick(() => this.$refs.conInput?.focus());
       }
