@@ -1,0 +1,5 @@
+# GUI smoke test image: runs the Linux build on a virtual display and takes screenshots.
+FROM bsm-dev:latest
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends xvfb xdotool imagemagick librsvg2-bin dbus-x11 fonts-noto-cjk fonts-noto-color-emoji \
+ && rm -rf /var/lib/apt/lists/*

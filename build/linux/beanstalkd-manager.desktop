@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=Beanstalkd Manager
+Name[zh_CN]=Beanstalkd 管理器
+Name[zh_TW]=Beanstalkd 管理器
+GenericName=Job Queue Manager
+GenericName[zh_CN]=任务队列管理工具
+GenericName[zh_TW]=任務佇列管理工具
+Comment=Inspect and manage beanstalkd job queues
+Comment[zh_CN]=查看和管理 beanstalkd 任务队列
+Comment[zh_TW]=查看和管理 beanstalkd 任務佇列
+Exec=beanstalkd-manager
+Icon=beanstalkd-manager
+Terminal=false
+Categories=Development;Network;
+Keywords=beanstalkd;beanstalk;queue;jobs;tube;
+StartupNotify=true
+StartupWMClass=beanstalkd-manager

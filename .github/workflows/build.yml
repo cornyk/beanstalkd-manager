@@ -1,0 +1,105 @@
+# Build & release
+# - Every push / PR: run all tests (including integration tests against beanstalkd and an SSH jump host) and
+#   build every package, available as workflow artifacts:
+#   macOS amd64/arm64 (.app zip), Windows amd64/arm64 (.exe),
+#   Linux amd64/arm64 (binary and .deb).
+# - Tags v* (e.g. v0.1.0): additionally publish a GitHub Release with the packages.
+# Linux/Windows are built in the Debian 12 dev images (same as scripts/build.sh;
+# linux/arm64 is cross-compiled); macOS is built on GitHub's macOS runners.
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Package names and the version shown in the app come from wails.json, so a
+      # tag that does not match it would publish mislabelled packages.
+      - name: Check the tag matches wails.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version="$(sed -n 's/.*"productVersion": *"\([^"]*\)".*/\1/p' wails.json)"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match productVersion $version in wails.json"
+            exit 1
+          fi
+      - name: Unit and integration tests
+        run: scripts/test.sh -count=1
+
+  linux-windows:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build linux (amd64, arm64) and windows (amd64, arm64)
+        run: scripts/build.sh
+      # Install the .deb on a stock Ubuntu runner: apt must resolve every
+      # dependency and the binary must find all of its libraries.
+      - name: Check the amd64 .deb installs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ./dist/beanstalkd-manager_*_amd64.deb
+          ! ldd /usr/bin/beanstalkd-manager | grep "not found"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bsm-linux-windows
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.2
+      - name: Build darwin/amd64 and darwin/arm64
+        run: |
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          scripts/build.sh darwin
+      # The Dock and Finder show the bundle's file name; check it and Info.plist.
+      - name: Check the app bundles
+        run: |
+          for z in dist/*-darwin-*.zip; do
+            unzip -l "$z" | grep -q "Beanstalkd Manager.app/Contents/Info.plist" || { echo "::error::$z: unexpected bundle name"; unzip -l "$z" | head; exit 1; }
+            plist="$(unzip -p "$z" "Beanstalkd Manager.app/Contents/Info.plist")"
+            echo "$plist" | grep -q "io.github.cornyk.beanstalkd-manager" || { echo "::error::$z: bundle identifier"; echo "$plist"; exit 1; }
+            echo "$plist" | grep -q "<string>Beanstalkd Manager</string>" || { echo "::error::$z: bundle name"; echo "$plist"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bsm-macos
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux-windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -lh dist
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

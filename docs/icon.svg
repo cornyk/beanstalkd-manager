@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#16b37a"/>
+      <stop offset="1" stop-color="#0f6f8f"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- macOS-style squircle with the standard 100px margin -->
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#shine)"/>
+  <!-- a queue of jobs moving towards a worker -->
+  <g fill="#ffffff">
+    <rect x="236" y="372" width="392" height="72" rx="36"/>
+    <rect x="236" y="476" width="392" height="72" rx="36" opacity="0.85"/>
+    <rect x="236" y="580" width="268" height="72" rx="36" opacity="0.7"/>
+  </g>
+  <path d="M690 400 802 512 690 624" fill="none" stroke="#ffffff" stroke-width="64" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

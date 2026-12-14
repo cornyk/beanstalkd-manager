@@ -1,0 +1,9 @@
+# Build output
+/build/bin/
+/dist/
+# Local config (contains credentials)
+config.yaml
+
+.DS_Store
+/build/wailsjs/
+/build/testkeys/

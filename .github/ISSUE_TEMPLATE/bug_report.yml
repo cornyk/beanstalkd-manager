@@ -1,0 +1,50 @@
+name: Bug report / 问题反馈
+description: Something does not work as expected.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 发生了什么？
+      description: Include the error message shown in the app, if any.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version / 版本
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      options: [macOS (Apple silicon), macOS (Intel), Windows, Linux]
+    validations:
+      required: true
+  - type: input
+    id: beanstalkd
+    attributes:
+      label: beanstalkd version / beanstalkd 版本
+      description: Shown under the server name in the app. / 显示在程序里服务器名称下方。
+      placeholder: "1.13"
+  - type: dropdown
+    id: via
+    attributes:
+      label: Connection / 连接方式
+      options: [Direct / 直连, SSH jump host / SSH 跳板机]
+    validations:
+      required: true
+  - type: markdown
+    attributes:
+      value: "⚠️ Never paste passwords, private keys or job bodies with personal data. / 请勿粘贴密码、私钥或含个人信息的任务内容。"

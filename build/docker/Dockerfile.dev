@@ -1,0 +1,15 @@
+# Development / build image: Go + Wails CLI + Linux build dependencies (GTK3, WebKit2GTK 4.1).
+# Used to build, test and package Linux (amd64) and Windows releases without a local Go install.
+# WebKit2GTK 4.1 (with the webkit2_41 build tag) is used because newer distributions
+# (Ubuntu 24.04+, Debian 13+) no longer ship 4.0.
+FROM golang:1.27-bookworm
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+ARG WAILS_VERSION=v2.17.2
+RUN go install github.com/wailsapp/wails/v2/cmd/wails@${WAILS_VERSION}
+
+WORKDIR /src

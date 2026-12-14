@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Beanstalkd Manager</title>
+  <script>
+    // Apply the cached theme before the first paint to avoid a white flash in dark mode.
+    try { const th = localStorage.getItem('bsm-theme'); if (th === 'light' || th === 'dark') document.documentElement.dataset.theme = th; } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="style.css">
+  <script src="i18n.js"></script>
+  <script src="icons.js"></script>
+  <script src="format.js"></script>
+  <script src="app.js"></script>
+  <script defer src="vendor/alpine.min.js"></script>
+</head>
+<body>
+<div class="app" x-data="bsm" x-cloak @keydown.window="onKey($event)" :class="{'side-collapsed': sideCollapsed, dragging: !!drag}">
+
+  <!-- ============ Sidebar ============ -->
+  <aside class="sidebar" x-show="!sideCollapsed" :style="widths.side ? `width:${widths.side}px` : ''" x-ref="side">
+    <div class="brand">
+      <span class="brand-mark" x-html="icon('logo', 18)"></span>
+      <span class="brand-name" x-text="t('app.title')"></span>
+      <span class="grow"></span>
+      <button class="side-add" @click="toggleSide()" :title="t('side.collapse') + ' (Ctrl/⌘ + B)'" x-html="icon('sidebar', 16)"></button>
+    </div>
+
+    <div class="side-section side-head">
+      <span x-text="t('nav.connections')"></span>
+      <button class="side-add" @click="openConnEditor()" :title="t('conn.add')" :disabled="!!configError" x-html="icon('plus', 15)"></button>
+    </div>
+    <div class="side-list">
+      <template x-for="c in connections" :key="c.name">
+        <div class="conn-row" :class="{active: conn === c.name}">
+          <button class="side-item conn-item" @click="selectConn(c.name)" :title="c.addr + (c.via ? '\n' + t('conn.via', {via: c.via}) : '')">
+            <span class="side-ic" :class="{ok: status[c.name] === 'ok', bad: status[c.name] === 'error'}" x-html="icon('server', 16)"></span>
+            <span class="conn-text">
+              <span class="conn-name ellipsis" x-text="c.name"></span>
+              <span class="conn-sub ellipsis" x-text="c.addr"></span>
+            </span>
+            <span class="tags">
+              <span class="type-tag" x-show="c.via" title="SSH">SSH</span>
+              <span class="type-tag ro" x-show="c.readOnly" :title="t('conn.readOnly')" x-html="icon('lock', 11)"></span>
+            </span>
+          </button>
+          <button class="conn-edit" @click.stop="openConnEditor(c.name)" :title="t('conn.edit')" x-html="icon('pencil', 14)"></button>
+        </div>
+      </template>
+      <div class="side-note" x-show="connections.length === 0 && !configError" x-text="t('nav.noConnections')"></div>
+    </div>
+
+    <div class="side-footer">
+      <div class="side-actions">
+        <button class="btn ghost sm" @click="openConfig()" :title="configPath"><span x-html="icon('settings', 14)"></span><span x-text="t('cfg.open')"></span></button>
+        <button class="btn ghost sm" @click="reloadConfig()"><span x-html="icon('refresh', 14)"></span><span x-text="t('cfg.reload')"></span></button>
+      </div>
+      <div class="pref-row">
+        <div class="segmented" role="radiogroup" :aria-label="t('set.theme')">
+          <template x-for="m in ['light', 'dark', 'auto']" :key="m">
+            <button role="radio" :aria-checked="settings.theme === m" :class="{on: settings.theme === m}" @click="setTheme(m)" :title="t('theme.' + m)">
+              <span x-html="icon({light: 'sun', dark: 'moon', auto: 'monitor'}[m], 14)"></span>
+            </button>
+          </template>
+        </div>
+        <label class="lang-select" :title="t('set.language')">
+          <span x-html="icon('globe', 14)"></span>
+          <select :value="settings.language" @change="setLanguage($event.target.value)">
+            <option value="" x-text="t('lang.auto')"></option>
+            <template x-for="l in langs" :key="l.code"><option :value="l.code" x-text="l.label" :selected="settings.language === l.code"></option></template>
+          </select>
+        </label>
+      </div>
+    </div>
+    <div class="resizer right" @mousedown.prevent="startDrag('side', $event)" @dblclick="resetWidth('side')" :title="t('side.resize')"></div>
+  </aside>
+  <button class="side-expand" x-show="sideCollapsed" @click="toggleSide()" :title="t('side.expand') + ' (Ctrl/⌘ + B)'" x-html="icon('sidebar', 16)"></button>
+
+  <!-- ============ Main ============ -->
+  <main class="main">
+    <template x-if="configError || connections.length === 0">
+      <div class="empty-state">
+        <div class="empty-icon" :class="{danger: configError}" x-html="icon(configError ? 'alert' : 'settings', 28)"></div>
+        <h2 x-text="configError ? t('empty.cfgError') : (configCreated ? t('empty.cfgCreated') : t('empty.noConn'))"></h2>
+        <p class="error-box" x-show="configError" x-text="configError"></p>
+        <p class="muted" x-show="!configError" x-text="t('empty.fillHint')"></p>
+        <code class="path-chip" x-text="configPath"></code>
+        <div class="row gap center">
+          <button class="btn primary" x-show="!configError" @click="openConnEditor()"><span x-html="icon('plus')"></span><span x-text="t('conn.add')"></span></button>
+          <button class="btn" :class="{primary: configError}" @click="openConfig()" x-text="t('cfg.open')"></button>
+          <button class="btn" @click="reloadConfig()" x-text="t('cfg.reload')"></button>
+        </div>
+      </div>
+    </template>
+
+    <template x-if="!configError && connections.length > 0 && !conn">
+      <div class="empty-state">
+        <div class="empty-icon" x-html="icon('server', 28)"></div>
+        <h2 x-text="t('empty.pickConn')"></h2>
+        <p class="muted" x-text="t('empty.pickConnHint')"></p>
+      </div>
+    </template>
+
+    <!-- Connecting / connection failed -->
+    <template x-if="conn && !ov">
+      <div class="empty-state">
+        <template x-if="connecting">
+          <div class="row gap"><span class="spinner"></span><span x-text="t('srv.connecting', {name: conn})"></span></div>
+        </template>
+        <template x-if="!connecting && connectError">
+          <div class="col-center">
+            <div class="empty-icon" :class="{danger: !hostKeyPending}" x-html="icon(hostKeyPending ? 'key' : 'alert', 28)"></div>
+            <h2 x-text="hostKeyPending ? t('hk.title') : t('srv.connectFailed')"></h2>
+            <p :class="hostKeyPending ? 'muted' : 'error-box'" x-text="connectError"></p>
+            <code class="path-chip" x-text="connInfo?.addr + (connInfo?.via ? '  ·  ' + t('conn.via', {via: connInfo.via}) : '')"></code>
+            <div class="row gap center">
+              <button class="btn primary" @click="connect()"><span x-html="icon(hostKeyPending ? 'key' : 'refresh')"></span><span x-text="hostKeyPending ? t('hk.review') : t('srv.retry')"></span></button>
+              <button class="btn" @click="openConnEditor(conn)"><span x-html="icon('pencil')"></span><span x-text="t('conn.edit')"></span></button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </template>
+
+    <template x-if="conn && ov">
+      <div class="workspace">
+        <header class="topbar">
+          <div class="srv-title">
+            <div class="row gap">
+              <span class="strong ellipsis" x-text="conn"></span>
+              <span class="badge ro" x-show="ov.readOnly"><span x-html="icon('lock', 11)"></span><span x-text="t('conn.readOnly')"></span></span>
+            </div>
+            <div class="muted sm ellipsis" x-text="'beanstalkd ' + (ov.stats.version || '') + ' · ' + connInfo?.addr + (connInfo?.via ? ' · ' + t('conn.via', {via: connInfo.via}) : '')"></div>
+          </div>
+          <div class="srv-stats">
+            <template x-for="s in serverChips" :key="s.k">
+              <div class="chip" :class="s.cls" :title="s.title"><span class="chip-n" x-text="s.v"></span><span class="chip-k" x-text="s.k"></span></div>
+            </template>
+          </div>
+          <span class="grow"></span>
+          <form class="search find" @submit.prevent="findJob()" :title="t('find.hint')">
+            <span x-html="icon('hash', 14)"></span>
+            <input type="text" inputmode="numeric" :placeholder="t('find.ph')" x-model="findId" x-ref="find">
+          </form>
+        </header>
+
+        <div class="toolbar">
+          <button class="btn primary" @click="openPut()" :disabled="ov.readOnly"><span x-html="icon('plus')"></span><span class="lbl" x-text="t('tb.put')"></span></button>
+          <button class="btn" :class="{on: consoleOpen}" @click="toggleConsole()" :title="t('tb.console')"><span x-html="icon('terminal')"></span><span class="lbl" x-text="t('tb.console')"></span></button>
+          <button class="btn" @click="openModal('stats')" :title="t('tb.stats')"><span x-html="icon('chart')"></span><span class="lbl" x-text="t('tb.stats')"></span></button>
+          <span class="grow"></span>
+          <span class="muted sm nowrap" x-show="lastRefresh" x-text="t('tb.updated', {t: lastRefresh})"></span>
+          <label class="auto-refresh" :title="t('tb.autoHint')">
+            <span x-html="icon('clock', 14)"></span>
+            <select x-model.number="autoRefresh" @change="saveAutoRefresh()">
+              <option value="0" x-text="t('tb.autoOff')"></option>
+              <template x-for="s in [2, 5, 10, 30]" :key="s"><option :value="s" x-text="t('tb.autoEvery', {n: s})" :selected="autoRefresh === s"></option></template>
+            </select>
+          </label>
+          <button class="btn icon-only" @click="refreshAll()" :title="t('tb.refresh') + ' (F5)'" :class="{spinning: refreshing}"><span x-html="icon('refresh')"></span></button>
+        </div>
+
+        <div class="panes">
+          <!-- Tubes -->
+          <section class="tubes" :style="widths.tubes ? `width:${widths.tubes}px` : ''" x-ref="tubes">
+            <div class="resizer right" @mousedown.prevent="startDrag('tubes', $event)" @dblclick="resetWidth('tubes')" :title="t('side.resize')"></div>
+            <label class="search tube-filter">
+              <span x-html="icon('search', 14)"></span>
+              <input type="search" :placeholder="t('tubes.filter')" x-model="tubeFilter">
+            </label>
+            <div class="tube-list">
+              <button class="tube-row all" :class="{active: tube === ''}" @click="selectTube('')">
+                <span class="tube-name"><span x-html="icon('layers', 14)"></span><span x-text="t('tubes.all')"></span></span>
+                <span class="tube-counts"><span class="cnt" x-text="fmtNum(totals.ready + totals.delayed + totals.reserved + totals.buried)"></span></span>
+              </button>
+              <template x-for="tb in visibleTubes" :key="tb.name">
+                <button class="tube-row" :class="{active: tube === tb.name}" @click="selectTube(tb.name)" :title="tb.name">
+                  <span class="tube-name">
+                    <span class="ellipsis" x-text="tb.name"></span>
+                    <span class="paused" x-show="tb.pause > 0" :title="t('tube.pausedFor', {t: fmtDur(tb.pauseLeft)})" x-html="icon('pause', 12)"></span>
+                  </span>
+                  <span class="tube-counts">
+                    <span class="cnt ready" x-show="tb.ready" :title="t('state.ready')" x-text="fmtNum(tb.ready)"></span>
+                    <span class="cnt delayed" x-show="tb.delayed" :title="t('state.delayed')" x-text="fmtNum(tb.delayed)"></span>
+                    <span class="cnt reserved" x-show="tb.reserved" :title="t('state.reserved')" x-text="fmtNum(tb.reserved)"></span>
+                    <span class="cnt buried" x-show="tb.buried" :title="t('state.buried')" x-text="fmtNum(tb.buried)"></span>
+                    <span class="cnt zero" x-show="!tb.ready && !tb.delayed && !tb.reserved && !tb.buried">0</span>
+                  </span>
+                </button>
+              </template>
+              <div class="side-note" x-show="tubeFilter && visibleTubes.length === 0" x-text="t('tubes.noMatch')"></div>
+            </div>
+            <div class="tubes-foot muted sm" x-text="t('tubes.count', {n: ov.tubes.length})"></div>
+          </section>
+
+          <!-- Jobs of the selected tube -->
+          <section class="jobs">
+            <div class="tube-head">
+              <div class="tube-title">
+                <span class="strong ellipsis" x-text="tube || t('tubes.all')"></span>
+                <span class="badge warn" x-show="tubeInfo?.pause > 0"><span x-html="icon('pause', 11)"></span><span x-text="t('tube.pausedFor', {t: fmtDur(tubeInfo?.pauseLeft)})"></span></span>
+              </div>
+              <div class="tube-meta muted sm" x-show="tubeInfo" x-text="t('tube.meta', {watching: tubeInfo?.watching, waiting: tubeInfo?.waiting, using: tubeInfo?.using, total: fmtNum(tubeInfo?.total)})"></div>
+              <span class="grow"></span>
+              <template x-if="tube">
+                <div class="row gap4">
+                  <button class="btn sm" @click="openKick()" :disabled="ov.readOnly || !(tubeInfo?.buried || tubeInfo?.delayed)" :title="t('tube.kickHint')"><span x-html="icon('zap', 13)"></span><span x-text="t('tube.kick')"></span></button>
+                  <button class="btn sm" @click="openModal('pause')" :disabled="ov.readOnly"><span x-html="icon(tubeInfo?.pause > 0 ? 'play' : 'pause', 13)"></span><span x-text="tubeInfo?.pause > 0 ? t('tube.resume') : t('tube.pause')"></span></button>
+                  <div class="menu-wrap" @click.outside="menu = ''">
+                    <button class="btn sm" @click="menu = menu === 'tube' ? '' : 'tube'"><span x-html="icon('more', 13)"></span></button>
+                    <div class="menu" x-show="menu === 'tube'" x-transition.opacity.duration.100ms>
+                      <button @click="menu = ''; openPut(tube)" :disabled="ov.readOnly"><span x-html="icon('plus', 14)"></span><span x-text="t('tube.putHere')"></span></button>
+                      <button @click="menu = ''; exportJobs({tube, state: stateFilter})"><span x-html="icon('download', 14)"></span><span x-text="t('tube.export')"></span></button>
+                      <button @click="menu = ''; importJobs(tube)" :disabled="ov.readOnly"><span x-html="icon('upload', 14)"></span><span x-text="t('tube.import')"></span></button>
+                      <div class="menu-sep"></div>
+                      <template x-for="s in ['ready', 'delayed', 'buried']" :key="s">
+                        <button class="danger" @click="menu = ''; askClear(s)" :disabled="ov.readOnly || !tubeInfo?.[s]"><span x-html="icon('trash', 14)"></span><span x-text="t('tube.clear', {state: t('state.' + s), n: fmtNum(tubeInfo?.[s] || 0)})"></span></button>
+                      </template>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <template x-if="!tube">
+                <div class="row gap4">
+                  <button class="btn sm" @click="exportJobs({tube: '', state: stateFilter})"><span x-html="icon('download', 13)"></span><span x-text="t('tube.export')"></span></button>
+                  <button class="btn sm" @click="importJobs('')" :disabled="ov.readOnly"><span x-html="icon('upload', 13)"></span><span x-text="t('tube.import')"></span></button>
+                </div>
+              </template>
+            </div>
+
+            <div class="state-bar">
+              <div class="segmented states">
+                <template x-for="s in ['', 'ready', 'delayed', 'reserved', 'buried']" :key="s">
+                  <button :class="{on: stateFilter === s, ['st-' + (s || 'all')]: true}" @click="setState(s)">
+                    <span x-text="s ? t('state.' + s) : t('state.all')"></span><span class="seg-n" x-text="fmtNum(stateCount(s))"></span>
+                  </button>
+                </template>
+              </div>
+              <span class="grow"></span>
+              <template x-if="selected.length">
+                <div class="row gap4 bulk">
+                  <span class="sel-count" x-text="t('tb.selected', {n: selected.length})"></span>
+                  <button class="btn sm" @click="bulk('kick')" :disabled="ov.readOnly || !selectedJobs.some(j => j.state === 'buried' || j.state === 'delayed')" :title="t('job.kickHint')"><span x-html="icon('zap', 13)"></span><span class="lbl" x-text="t('job.kick')"></span></button>
+                  <button class="btn sm" @click="bulk('bury')" :disabled="ov.readOnly || !selectedJobs.some(j => j.state === 'ready' || j.state === 'delayed')"><span x-html="icon('archiveDown', 13)"></span><span class="lbl" x-text="t('job.bury')"></span></button>
+                  <button class="btn sm" @click="openMove(selected)" :disabled="ov.readOnly"><span x-html="icon('move', 13)"></span><span class="lbl" x-text="t('job.move')"></span></button>
+                  <button class="btn sm" @click="exportJobs({ids: selected})"><span x-html="icon('download', 13)"></span><span class="lbl" x-text="t('job.export')"></span></button>
+                  <button class="btn sm danger" @click="openModal('delete')" :disabled="ov.readOnly"><span x-html="icon('trash', 13)"></span><span class="lbl" x-text="t('job.delete')"></span></button>
+                </div>
+              </template>
+              <button class="btn sm ghost" x-show="!selected.length" @click="loadJobs()" :title="t('jobs.rescan')"><span x-html="icon('refresh', 13)"></span><span x-text="t('jobs.rescan')"></span></button>
+            </div>
+
+            <div class="table-wrap" x-ref="tableWrap">
+              <table class="grid-table jobs-table">
+                <thead>
+                  <tr>
+                    <th class="col-check"><input type="checkbox" class="cb" :checked="allChecked" :indeterminate.prop="someChecked" @change="toggleAll($event.target.checked)"></th>
+                    <th class="col-id">ID</th>
+                    <th class="col-state" x-text="t('col.state')"></th>
+                    <th class="col-tube" x-show="!tube" x-text="t('col.tube')"></th>
+                    <th class="col-num" x-text="t('col.pri')" :title="t('col.priHint')"></th>
+                    <th class="col-num" x-text="t('col.age')"></th>
+                    <th class="col-num col-left" x-text="t('col.left')" :title="t('col.leftHint')"></th>
+                    <th class="col-num col-tries" x-text="t('col.tries')" :title="t('col.triesHint')"></th>
+                    <th class="col-num col-size" x-text="t('col.size')"></th>
+                    <th class="col-body" x-text="t('col.body')"></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <template x-for="j in jobs" :key="j.id">
+                    <tr :class="{sel: isSelected(j.id), open: detail.id === j.id}" @click="clickRow(j, $event)">
+                      <td class="col-check" @click.stop><input type="checkbox" class="cb" :checked="isSelected(j.id)" @change="toggle(j.id)"></td>
+                      <td class="col-id mono" x-text="j.id"></td>
+                      <td class="col-state"><span class="state" :class="j.state" x-text="t('state.' + j.state)"></span></td>
+                      <td class="col-tube ellipsis" x-show="!tube" x-text="j.tube" :title="j.tube"></td>
+                      <td class="col-num" :class="{urgent: j.pri < 1024}" x-text="j.pri"></td>
+                      <td class="col-num" x-text="fmtDur(j.age)"></td>
+                      <td class="col-num col-left" x-text="leftText(j)"></td>
+                      <td class="col-num col-tries" x-text="j.reserves" :title="t('col.triesDetail', {r: j.reserves, t: j.timeouts, rel: j.releases, b: j.buries, k: j.kicks})"></td>
+                      <td class="col-num col-size" x-text="j.size < 0 ? '—' : fmtSize(j.size)"></td>
+                      <td class="col-body mono ellipsis" :class="{muted: j.size < 0}" x-text="j.size < 0 ? t('jobs.notFetched') : j.preview" :title="j.size < 0 ? t('jobs.notFetchedHint') : j.preview"></td>
+                    </tr>
+                  </template>
+                </tbody>
+              </table>
+
+              <div class="list-state" x-show="scanning && jobs.length === 0"><span class="spinner"></span><span x-text="next ? t('jobs.scanningAt', {id: fmtNum(next)}) : t('jobs.scanning')"></span></div>
+              <div class="list-state error-box" x-show="jobsError" x-text="jobsError"></div>
+              <div class="list-empty" x-show="!scanning && !jobsError && jobs.length === 0 && scanDone">
+                <div class="empty-icon" x-html="icon('inbox', 26)"></div>
+                <div x-text="t('jobs.empty')"></div>
+                <div class="muted sm" x-show="stateCount(stateFilter) > 0" x-text="t('jobs.emptyRace')"></div>
+              </div>
+              <div class="list-state" x-show="!scanDone && !scanning && !jobsError">
+                <button class="btn" @click="loadJobs(true)"><span x-html="icon('chevronDown', 14)"></span><span x-text="jobs.length < expected ? t('jobs.more', {id: fmtNum(next)}) : t('jobs.olderScan', {id: fmtNum(next)})"></span></button>
+              </div>
+              <div class="list-state" x-show="scanning && jobs.length > 0"><span class="spinner"></span><span x-text="next ? t('jobs.scanningAt', {id: fmtNum(next)}) : t('jobs.scanning')"></span></div>
+            </div>
+
+            <footer class="statusbar">
+              <span x-text="t('jobs.shown', {n: fmtNum(jobs.length), total: fmtNum(expected)})"></span>
+              <span class="grow"></span>
+              <span class="muted help" x-show="newest" :title="t('jobs.newestHint')" x-text="t('jobs.newest', {id: fmtNum(newest)})"></span>
+            </footer>
+          </section>
+
+          <!-- ============ Job detail ============ -->
+          <aside class="detail" x-show="detail.id" x-transition:enter.opacity.duration.150ms :style="widths.detail ? `width:${widths.detail}px` : ''" x-ref="detail">
+            <div class="resizer left" @mousedown.prevent="startDrag('detail', $event)" @dblclick="resetWidth('detail')" :title="t('side.resize')"></div>
+            <div class="detail-head">
+              <span class="strong mono" x-text="t('job.title', {id: detail.id})"></span>
+              <span class="state" :class="detail.data?.stats.state" x-show="detail.data" x-text="t('state.' + detail.data?.stats.state)"></span>
+              <span class="grow"></span>
+              <button class="btn icon-only ghost" @click="reloadDetail()" :title="t('tb.refresh')"><span x-html="icon('refresh')"></span></button>
+              <button class="btn icon-only ghost" @click="closeDetail()" :title="t('common.close') + ' (Esc)'"><span x-html="icon('x')"></span></button>
+            </div>
+            <div class="list-state" x-show="detail.loading && !detail.data"><span class="spinner"></span><span x-text="t('list.loading')"></span></div>
+            <div class="error-box detail-error" x-show="detail.error" x-text="detail.error"></div>
+            <template x-if="detail.data">
+              <div class="detail-scroll">
+                <div class="meta-grid">
+                  <template x-for="m in detailMeta" :key="m.k">
+                    <div class="meta" :title="m.title || ''"><span class="k" x-text="m.k"></span><span class="v" :class="m.cls" x-text="m.v"></span></div>
+                  </template>
+                </div>
+                <div class="body-head">
+                  <div class="view-tabs">
+                    <template x-for="(v, i) in detail.data.decoded.views" :key="i">
+                      <button :class="{on: detail.view === i}" @click="detail.view = i" x-text="viewLabel(v)" :title="viewTitle(v)"></button>
+                    </template>
+                  </div>
+                  <span class="grow"></span>
+                  <button class="btn ghost sm icon-only" @click="copyView()" :title="t('job.copy')"><span x-html="icon('copy', 14)"></span></button>
+                  <button class="btn ghost sm icon-only" @click="saveBody()" :title="t('job.save')"><span x-html="icon('download', 14)"></span></button>
+                </div>
+                <div class="note-warn sm format-note" x-show="detail.data.decoded.format" x-text="t('job.binaryFormat', {f: detail.data.decoded.format})"></div>
+                <div class="muted xs format-note" x-show="currentView?.note" x-text="t('job.encodingNote', {e: currentView?.note})"></div>
+                <div class="note-warn sm format-note" x-show="currentView?.truncated" x-text="t('job.truncated', {size: fmtSize(detail.data.decoded.size)})"></div>
+                <pre class="code body-view" :class="{wrap: currentView?.kind !== 'hex'}" x-html="highlight(currentView?.text, currentView?.syntax)"></pre>
+              </div>
+            </template>
+            <div class="detail-actions" x-show="detail.data">
+              <button class="btn sm" @click="openEdit()" :disabled="ov?.readOnly || detail.data?.stats.state === 'reserved' || detail.data?.large" :title="detail.data?.large ? t('job.tooLarge') : ''"><span x-html="icon('pencil', 13)"></span><span x-text="t('job.edit')"></span></button>
+              <button class="btn sm" @click="openPut(detail.data.stats.tube, detail.data)" :disabled="ov?.readOnly || detail.data?.large" :title="detail.data?.large ? t('job.tooLarge') : ''"><span x-html="icon('copy', 13)"></span><span x-text="t('job.duplicate')"></span></button>
+              <button class="btn sm" x-show="['buried', 'delayed'].includes(detail.data?.stats.state)" @click="bulk('kick', [detail.id])" :disabled="ov?.readOnly"><span x-html="icon('zap', 13)"></span><span x-text="t('job.kick')"></span></button>
+              <button class="btn sm" x-show="['ready', 'delayed'].includes(detail.data?.stats.state)" @click="bulk('bury', [detail.id])" :disabled="ov?.readOnly"><span x-html="icon('archiveDown', 13)"></span><span x-text="t('job.bury')"></span></button>
+              <button class="btn sm" @click="openMove([detail.id])" :disabled="ov?.readOnly || detail.data?.stats.state === 'reserved'"><span x-html="icon('move', 13)"></span><span x-text="t('job.move')"></span></button>
+              <span class="grow"></span>
+              <button class="btn sm danger" @click="openModal('delete', [detail.id])" :disabled="ov?.readOnly || detail.data?.stats.state === 'reserved'"><span x-html="icon('trash', 13)"></span><span x-text="t('job.delete')"></span></button>
+            </div>
+          </aside>
+        </div>
+
+        <!-- Console -->
+        <section class="console" x-show="consoleOpen" :style="`height:${consoleHeight}px`">
+          <div class="console-resize" @mousedown.prevent="startResize($event)"></div>
+          <div class="console-head">
+            <span x-html="icon('terminal', 14)"></span>
+            <span class="strong" x-text="t('con.title')"></span>
+            <span class="muted sm" x-text="t('con.hint')"></span>
+            <span class="grow"></span>
+            <button class="btn ghost sm" @click="consoleLog = []" x-text="t('con.clear')"></button>
+            <button class="btn ghost sm" @click="closeConsole(true)" :title="t('con.disconnectHint')" x-text="t('con.disconnect')"></button>
+            <button class="btn ghost sm icon-only" @click="toggleConsole()" :title="t('common.close')"><span x-html="icon('x', 14)"></span></button>
+          </div>
+          <div class="console-body">
+            <div class="console-main">
+              <div class="console-log" x-ref="conLog">
+                <div class="muted sm con-empty" x-show="consoleLog.length === 0" x-text="t('con.empty')"></div>
+                <template x-for="e in consoleLog" :key="e.id">
+                  <div class="con-entry">
+                    <div class="con-cmd"><span class="prompt">&gt;</span><span x-text="e.cmd"></span><span class="muted xs" x-show="e.body != null" x-text="' ' + t('con.bodyBytes', {n: e.bodySize})"></span></div>
+                    <div class="con-reply" :class="e.cls" x-show="e.reply" x-text="e.reply"></div>
+                    <template x-if="e.decoded">
+                      <div class="con-data"><div class="con-tabs"><template x-for="(v, i) in e.decoded.views" :key="i"><button :class="{on: e.view === i}" @click="e.view = i" x-text="viewLabel(v)"></button></template></div>
+                        <pre class="code" x-html="highlight(e.decoded.views[e.view]?.text, e.decoded.views[e.view]?.syntax)"></pre></div>
+                    </template>
+                    <template x-if="!e.decoded && e.data != null"><pre class="code" x-text="e.data"></pre></template>
+                    <div class="error sm" x-show="e.error" x-text="e.error"></div>
+                  </div>
+                </template>
+              </div>
+              <form class="console-input" @submit.prevent="consoleSend()">
+                <div class="row gap4 quick">
+                  <template x-for="q in consoleQuick" :key="q"><button type="button" class="qchip" @click="consoleLine = q; $refs.conInput.focus()" x-text="q"></button></template>
+                </div>
+                <textarea class="input mono con-body" x-show="consoleNeedsBody" x-model="consoleBody" :placeholder="t('con.bodyPh')" rows="3" spellcheck="false"></textarea>
+                <div class="row gap4">
+                  <span class="prompt">&gt;</span>
+                  <input class="input mono grow" x-ref="conInput" x-model="consoleLine" :placeholder="t('con.ph')" spellcheck="false" autocomplete="off" @keydown.up.prevent="historyStep(-1)" @keydown.down.prevent="historyStep(1)" :disabled="consoleBusy">
+                  <button type="button" class="btn danger sm" x-show="consoleBusy" @click="consoleCancel()" x-text="t('con.cancel')"></button>
+                  <button type="submit" class="btn primary sm" x-show="!consoleBusy" :disabled="!consoleLine.trim()" x-text="t('con.send')"></button>
+                </div>
+              </form>
+            </div>
+            <aside class="console-side">
+              <div class="kv"><span class="k" x-text="t('con.using')"></span><span class="mono ellipsis" x-text="consoleState.using || '—'"></span></div>
+              <div class="kv"><span class="k" x-text="t('con.watching')"></span><span class="mono wrap" x-text="(consoleState.watching || []).join(', ') || '—'"></span></div>
+              <div class="k con-res-title" x-text="t('con.reserved', {n: (consoleState.reserved || []).length})"></div>
+              <div class="muted sm" x-show="!(consoleState.reserved || []).length" x-text="t('con.noReserved')"></div>
+              <template x-for="r in consoleState.reserved || []" :key="r.id">
+                <div class="res-job">
+                  <div class="row gap4"><span class="mono strong" x-text="'#' + r.id"></span><span class="muted sm ellipsis" x-text="r.tube"></span><span class="grow"></span><span class="sm" :class="{danger: r.timeLeft < 5}" x-text="t('con.ttrLeft', {t: fmtDur(r.timeLeft)})"></span></div>
+                  <div class="row gap4 res-actions">
+                    <button class="btn sm" @click="consoleRun('delete ' + r.id)" x-text="'delete'"></button>
+                    <button class="btn sm" @click="consoleRun('release ' + r.id + ' 1024 0')" x-text="'release'"></button>
+                    <button class="btn sm" @click="consoleRun('bury ' + r.id + ' 1024')" x-text="'bury'"></button>
+                    <button class="btn sm" @click="consoleRun('touch ' + r.id)" x-text="'touch'"></button>
+                  </div>
+                </div>
+              </template>
+            </aside>
+          </div>
+        </section>
+      </div>
+    </template>
+  </main>
+
+  <!-- ============ Modals ============ -->
+  <div class="modal-mask" x-show="modal.type" x-transition.opacity.duration.120ms @mousedown.self="closeModal()">
+    <div class="modal" :class="{wide: ['conn', 'put', 'edit', 'stats'].includes(modal.type)}" role="dialog" aria-modal="true">
+
+      <!-- Put / edit a job -->
+      <template x-if="modal.type === 'put' || modal.type === 'edit'">
+        <form @submit.prevent="confirmModal()" autocomplete="off">
+          <h3 x-text="modal.type === 'edit' ? t('put.editTitle', {id: modal.key}) : t('put.title')"></h3>
+          <p class="muted sm" x-show="modal.type === 'edit'" x-text="t('put.editNote')"></p>
+          <div class="form-grid">
+            <label for="pf-tube" x-text="t('col.tube')"></label>
+            <div>
+              <input id="pf-tube" class="input mono" x-model="modal.form.tube" list="tube-names" spellcheck="false" x-init="$nextTick(() => $el.focus())">
+              <datalist id="tube-names"><template x-for="tb in ov?.tubes || []" :key="tb.name"><option :value="tb.name"></option></template></datalist>
+            </div>
+            <label x-text="t('put.params')"></label>
+            <div class="row gap params">
+              <label class="param"><span x-text="t('col.pri')"></span><input class="input mono" type="number" min="0" max="4294967295" x-model.number="modal.form.pri"></label>
+              <label class="param" x-show="modal.type === 'put' || modal.form.state === 'delayed' && !modal.form.ready"><span x-text="t('put.delay')"></span><input class="input mono" type="number" min="0" x-model.number="modal.form.delay"></label>
+              <label class="param"><span x-text="'TTR'"></span><input class="input mono" type="number" min="0" x-model.number="modal.form.ttr"></label>
+            </div>
+            <label x-text="t('col.body')"></label>
+            <div>
+              <div class="row gap body-tools">
+                <div class="segmented">
+                  <template x-for="e in ['text', 'base64', 'hex']" :key="e">
+                    <button type="button" :class="{on: modal.form.encoding === e}" @click="setEncoding(e)" x-text="t('enc.' + e)"></button>
+                  </template>
+                </div>
+                <span class="grow"></span>
+                <button type="button" class="btn ghost sm" x-show="modal.form.encoding === 'text'" @click="formatJSON(true)" x-text="t('put.prettyJson')"></button>
+                <button type="button" class="btn ghost sm" x-show="modal.form.encoding === 'text'" @click="formatJSON(false)" x-text="t('put.minifyJson')"></button>
+              </div>
+              <textarea class="input mono body-input" x-model="modal.form.body" spellcheck="false" rows="12"></textarea>
+              <div class="hint" x-text="bodyHint"></div>
+            </div>
+            <template x-if="modal.type === 'edit' && modal.form.state !== 'ready'">
+              <label class="check-row span2"><input type="checkbox" class="cb" x-model="modal.form.ready"><span x-text="t('put.toReady', {state: t('state.' + modal.form.state)})"></span></label>
+            </template>
+          </div>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="modal-actions">
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="modal.type === 'edit' ? t('put.saveEdit') : t('put.submit')"></button>
+          </div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'move'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('move.title', {n: modal.ids.length})"></h3>
+          <p class="muted sm" x-text="t('move.note')"></p>
+          <input class="input mono" x-model="modal.value" list="tube-names" :placeholder="t('move.ph')" spellcheck="false" x-init="$nextTick(() => $el.focus())">
+          <datalist id="tube-names"><template x-for="tb in ov?.tubes || []" :key="tb.name"><option :value="tb.name"></option></template></datalist>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'kick'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="t('kick.title', {tube})"></h3>
+          <p class="muted sm" x-text="tubeInfo?.buried ? t('kick.buried', {n: fmtNum(tubeInfo.buried)}) : t('kick.delayed', {n: fmtNum(tubeInfo?.delayed || 0)})"></p>
+          <div class="field"><span x-text="t('kick.count')"></span><input class="input mono narrow" type="number" min="1" x-model.number="modal.value" x-init="$nextTick(() => { $el.focus(); $el.select(); })"></div>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'pause'">
+        <form @submit.prevent="confirmModal()">
+          <h3 x-text="tubeInfo?.pause > 0 ? t('pause.resumeTitle', {tube}) : t('pause.title', {tube})"></h3>
+          <template x-if="!(tubeInfo?.pause > 0)">
+            <div>
+              <p class="muted sm" x-text="t('pause.note')"></p>
+              <div class="field"><span x-text="t('pause.seconds')"></span><input class="input mono narrow" type="number" min="1" x-model.number="modal.value" x-init="modal.value = modal.value || 60; $nextTick(() => $el.focus())">
+                <div class="segmented"><template x-for="s in [60, 600, 3600, 86400]" :key="s"><button type="button" :class="{on: modal.value === s}" @click="modal.value = s" x-text="fmtDur(s)"></button></template></div>
+              </div>
+            </div>
+          </template>
+          <p x-show="tubeInfo?.pause > 0" x-text="t('pause.resumeNote', {t: fmtDur(tubeInfo?.pauseLeft)})"></p>
+        </form>
+      </template>
+
+      <template x-if="modal.type === 'delete'">
+        <div>
+          <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('del.title', {n: modal.ids.length})"></span></h3>
+          <p><span x-text="t('del.body')"></span> <b x-text="t('del.irreversible')"></b></p>
+          <ul class="key-list"><template x-for="id in modal.ids.slice(0, 8)" :key="id"><li class="ellipsis" x-text="'#' + id + '  ' + (jobById(id)?.preview || '')"></li></template></ul>
+          <p class="muted sm" x-show="modal.ids.length > 8" x-text="t('del.more', {n: modal.ids.length - 8})"></p>
+        </div>
+      </template>
+
+      <template x-if="modal.type === 'clear'">
+        <div>
+          <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('clear.title', {state: t('state.' + modal.value), tube})"></span></h3>
+          <p x-text="t('clear.body', {n: fmtNum(tubeInfo?.[modal.value] || 0), state: t('state.' + modal.value)})"></p>
+          <p><b x-text="t('del.irreversible')"></b> <span class="muted" x-text="t('clear.exportFirst')"></span></p>
+          <label class="field"><span x-text="t('clear.typeName')"></span><input class="input mono" x-model="modal.confirmText" :placeholder="tube" x-init="$nextTick(() => $el.focus())"></label>
+        </div>
+      </template>
+
+      <template x-if="modal.type === 'op'">
+        <div>
+          <h3 x-text="modal.title"></h3>
+          <div class="bar wide"><div class="fill" :class="{done: modal.op?.finished && !modal.op?.error, error: modal.op?.error}" :style="`width:${opPct}%`"></div></div>
+          <p class="muted sm" x-text="opText"></p>
+          <div class="error-box sm" x-show="modal.op?.error" x-text="modal.op?.error"></div>
+        </div>
+      </template>
+
+      <template x-if="modal.type === 'hostKey'">
+        <div>
+          <h3 class="warn-title"><span x-html="icon('key', 18)"></span><span x-text="t('hk.title')"></span></h3>
+          <p x-text="t('hk.body', {host: modal.hostKey.host})"></p>
+          <div class="fingerprint"><div class="muted xs" x-text="modal.hostKey.keyType"></div><div class="mono" x-text="modal.hostKey.fingerprint"></div></div>
+          <p class="muted sm" x-text="t('hk.how')"></p>
+          <code class="path-chip">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</code>
+        </div>
+      </template>
+
+      <template x-if="modal.type === 'stats'">
+        <div>
+          <h3 x-text="t('stats.title', {name: conn})"></h3>
+          <label class="search stats-filter"><span x-html="icon('search', 14)"></span><input type="search" x-model="modal.value" :placeholder="t('tb.filter')" x-init="$nextTick(() => $el.focus())"></label>
+          <div class="stats-table">
+            <template x-for="row in statsRows(modal.value)" :key="row[0]">
+              <div class="stats-row" :title="t('statsKey.' + row[0]) === 'statsKey.' + row[0] ? '' : t('statsKey.' + row[0])"><span class="mono" x-text="row[0]"></span><span class="mono" x-text="row[1]"></span></div>
+            </template>
+          </div>
+        </div>
+      </template>
+
+      <!-- Connection editor -->
+      <template x-if="modal.type === 'conn'">
+        <form class="conn-form" @submit.prevent="confirmModal()" autocomplete="off">
+          <h3 x-text="modal.key ? t('conn.edit') : t('conn.new')"></h3>
+          <div class="form-grid">
+            <label for="cf-name" class="req" x-text="t('conn.name')"></label>
+            <input id="cf-name" class="input" :class="{invalid: bad('name')}" x-model="modal.form.name" :placeholder="t('conn.namePh')" x-init="$nextTick(() => $el.focus())">
+
+            <label for="cf-host" class="req" x-text="t('conn.host')"></label>
+            <div>
+              <div class="row gap4">
+                <input id="cf-host" class="input mono grow" :class="{invalid: bad('host')}" x-model="modal.form.host" placeholder="127.0.0.1" spellcheck="false">
+                <input class="input mono port" x-model="modal.form.port" :placeholder="t('conn.portDefault', {p: 11300})" spellcheck="false" :aria-label="t('conn.port')" :title="t('conn.portHint', {p: 11300})">
+              </div>
+              <div class="hint" x-text="modal.form.useSsh ? t('conn.hostViaHint') : t('conn.hostHint')"></div>
+            </div>
+
+            <span></span>
+            <label class="check-row"><input type="checkbox" class="cb" x-model="modal.form.readOnly"><span x-text="t('conn.readOnlyLabel')"></span></label>
+
+            <span></span>
+            <label class="check-row"><input type="checkbox" class="cb" x-model="modal.form.useSsh" @change="modal.test = null"><span x-text="t('conn.useSsh')"></span></label>
+          </div>
+
+          <div class="form-grid ssh-box" x-show="modal.form.useSsh">
+            <label for="cf-sshhost" class="req" x-text="t('conn.sshHost')"></label>
+            <div class="row gap4">
+              <input id="cf-sshhost" class="input mono grow" :class="{invalid: bad('sshHost')}" x-model="modal.form.sshHost" placeholder="jump.example.com" spellcheck="false">
+              <input class="input mono port" x-model="modal.form.sshPort" :placeholder="t('conn.portDefault', {p: 22})" spellcheck="false" :aria-label="t('conn.port')" :title="t('conn.portHint', {p: 22})">
+            </div>
+
+            <label for="cf-sshuser" class="req" x-text="t('conn.sshUser')"></label>
+            <input id="cf-sshuser" class="input mono" :class="{invalid: bad('sshUser')}" x-model="modal.form.sshUser" placeholder="deploy" spellcheck="false">
+
+            <label x-text="t('conn.auth')"></label>
+            <div>
+              <div class="segmented auth-modes" role="radiogroup" :aria-label="t('conn.auth')">
+                <template x-for="m in ['agent', 'key', 'password']" :key="m">
+                  <button type="button" role="radio" :aria-checked="modal.form.authMode === m" :class="{on: modal.form.authMode === m}" @click="modal.form.authMode = m; modal.test = null" x-text="t('auth.' + m)"></button>
+                </template>
+              </div>
+              <div class="hint" x-text="t('authHint.' + modal.form.authMode)"></div>
+            </div>
+
+            <template x-if="modal.form.authMode === 'key'">
+              <label for="cf-key" class="req" x-text="t('conn.keyFile')"></label>
+            </template>
+            <template x-if="modal.form.authMode === 'key'">
+              <input id="cf-key" class="input mono" :class="{invalid: bad('sshKeyFile')}" x-model="modal.form.sshKeyFile" placeholder="~/.ssh/id_ed25519" spellcheck="false">
+            </template>
+
+            <template x-if="modal.form.authMode === 'key'">
+              <label for="cf-pp" x-text="t('conn.passphrase')"></label>
+            </template>
+            <template x-if="modal.form.authMode === 'key'">
+              <div>
+                <input id="cf-pp" class="input mono" type="password" x-model="modal.form.sshPassphrase" :placeholder="modal.form.hasPassphrase && !modal.form.clearPassphrase ? t('conn.keepSecret') : t('conn.passphrasePh')" autocomplete="new-password" :disabled="modal.form.clearPassphrase">
+                <label class="check-row sm" x-show="modal.form.hasPassphrase"><input type="checkbox" class="cb" x-model="modal.form.clearPassphrase"><span x-text="t('conn.clearSecret')"></span></label>
+              </div>
+            </template>
+
+            <template x-if="modal.form.authMode === 'password'">
+              <label for="cf-pw" class="req" x-text="t('conn.password')"></label>
+            </template>
+            <template x-if="modal.form.authMode === 'password'">
+              <input id="cf-pw" class="input mono" :class="{invalid: bad('sshPassword')}" type="password" x-model="modal.form.sshPassword" :placeholder="modal.form.hasPassword ? t('conn.keepSecret') : ''" autocomplete="new-password">
+            </template>
+          </div>
+          <div class="muted xs req-legend"><span class="req-mark">*</span><span x-text="t('conn.required')"></span></div>
+          <div class="error-box sm" x-show="connMissingText" x-text="connMissingText"></div>
+
+          <div class="test-result" x-show="modal.test" :class="modal.test?.ok ? 'ok' : (modal.test?.warn ? 'warn' : 'err')">
+            <span x-html="icon(modal.test?.ok ? 'check' : (modal.test?.warn ? 'key' : 'alert'), 15)"></span><span x-text="modal.test?.text"></span>
+          </div>
+          <template x-if="modal.test?.hostKey">
+            <div class="hk-inline">
+              <div class="muted sm" x-text="t('hk.body', {host: modal.test.hostKey.host})"></div>
+              <div class="fingerprint"><div class="muted xs" x-text="modal.test.hostKey.keyType"></div><div class="mono" x-text="modal.test.hostKey.fingerprint"></div></div>
+              <button type="button" class="btn sm" @click="trustTestKey()" x-text="t('hk.trust')"></button>
+            </div>
+          </template>
+          <div class="error-box sm" x-show="modal.error" x-text="modal.error"></div>
+          <div class="muted xs path-note ellipsis" x-text="t('conn.file', {path: configPath})" :title="configPath"></div>
+
+          <div class="modal-actions split">
+            <div class="row gap" x-show="modal.key">
+              <button type="button" class="btn ghost danger" @click="askDeleteConn(modal.key)"><span x-html="icon('trash', 14)"></span><span x-text="t('conn.delete')"></span></button>
+              <button type="button" class="btn ghost" @click="duplicateConn()"><span x-html="icon('copy', 14)"></span><span x-text="t('conn.duplicate')"></span></button>
+            </div>
+            <span class="grow"></span>
+            <button type="button" class="btn" @click="testConn()" :disabled="modal.testing">
+              <span class="spinner" x-show="modal.testing"></span><span x-text="modal.testing ? t('conn.testing') : t('conn.test')"></span>
+            </button>
+            <button type="button" class="btn" @click="closeModal()" x-text="t('common.cancel')"></button>
+            <button type="submit" class="btn primary" :disabled="modal.busy" x-text="t('conn.save')"></button>
+          </div>
+        </form>
+      </template>
+      <template x-if="modal.type === 'connDelete'">
+        <div>
+          <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('conn.deleteTitle')"></span></h3>
+          <p x-text="t('conn.deleteBody', {name: modal.key})"></p>
+        </div>
+      </template>
+
+      <div class="error-box sm" x-show="modal.error && !['conn', 'put', 'edit'].includes(modal.type)" x-text="modal.error"></div>
+      <div class="modal-actions" x-show="!['conn', 'put', 'edit'].includes(modal.type)">
+        <template x-if="modal.type === 'op'">
+          <button class="btn" @click="modal.op?.finished ? closeModal() : cancelOp()" x-text="modal.op?.finished ? t('common.close') : t('con.cancel')"></button>
+        </template>
+        <template x-if="modal.type !== 'op'">
+          <button class="btn" @click="closeModal()" x-text="modal.type === 'stats' ? t('common.close') : t('common.cancel')"></button>
+        </template>
+        <button class="btn" x-show="!['op', 'stats'].includes(modal.type)"
+                :class="['delete', 'clear', 'connDelete'].includes(modal.type) ? 'danger solid' : 'primary'"
+                @click="confirmModal()" :disabled="modal.busy || (modal.type === 'clear' && modal.confirmText !== tube)"
+                x-text="t({move: 'move.confirm', kick: 'kick.confirm', pause: tubeInfo?.pause > 0 ? 'tube.resume' : 'tube.pause', delete: 'job.delete', clear: 'clear.confirm', hostKey: 'hk.trust', connDelete: 'conn.delete'}[modal.type] || 'common.ok')"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ Toasts ============ -->
+  <div class="toasts" aria-live="polite">
+    <template x-for="m in toasts" :key="m.id">
+      <div class="toast" :class="m.kind" @click="toasts = toasts.filter(x => x.id !== m.id)" x-transition.opacity>
+        <span x-html="icon(m.kind === 'err' ? 'alert' : 'check', 15)"></span><span x-text="m.text"></span>
+      </div>
+    </template>
+  </div>
+</div>
+</body>
+</html>
