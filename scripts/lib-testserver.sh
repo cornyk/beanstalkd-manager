@@ -32,8 +32,10 @@ start_test_servers() {
 
   mkdir -p "$keydir"
   rm -f "$keydir/id_ed25519" "$keydir/id_ed25519.pub"
-  docker run --rm -u "$(id -u):$(id -g)" -v "$keydir":/k "$TEST_IMAGE" \
-    ssh-keygen -q -t ed25519 -N '' -C bsm-test -f /k/id_ed25519
+  # As root (ssh-keygen refuses to run as a user the container does not know,
+  # such as the CI runner's), then hand the files to the calling user.
+  docker run --rm -v "$keydir":/k "$TEST_IMAGE" sh -c \
+    "ssh-keygen -q -t ed25519 -N '' -C bsm-test -f /k/id_ed25519 && chown $(id -u):$(id -g) /k/id_ed25519 /k/id_ed25519.pub"
   docker run -d --name "$name-bs" --network "$net" "$TEST_IMAGE" beanstalkd -l 0.0.0.0 -p 11300 -z 8388608 >/dev/null
   docker run -d --name "$name-ssh" --network "$net" -v "$keydir/id_ed25519.pub":/tmp/key.pub:ro "$TEST_IMAGE" sh -c \
     'install -o jump -m 600 /tmp/key.pub /home/jump/.ssh/authorized_keys && exec /usr/sbin/sshd -D -e' >/dev/null
