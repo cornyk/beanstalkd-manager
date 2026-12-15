@@ -25,6 +25,7 @@ All notable changes to this project are documented here. The format follows
   connection cannot be changed or deleted while an operation runs on it.
 
 ### Fixed
+- The icon of the open connection did not show whether it is connected (green) or failed (red).
 - Windows: the text in the opened language and auto refresh lists touched the left border.
 - The first change after the computer slept or the server restarted failed with a
   connection error: a connection that was idle is now checked before it is used.

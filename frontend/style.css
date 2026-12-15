@@ -251,6 +251,9 @@ input[type="checkbox"].cb:indeterminate {
 .conn-row.active .conn-item { background: var(--bg-sel); }
 .conn-row.active .conn-name { color: var(--accent); font-weight: 600; }
 .conn-row.active .side-ic { color: var(--accent); }
+/* After the line above: the open connection shows its state too. */
+.conn-row .side-ic.ok { color: var(--ok); }
+.conn-row .side-ic.bad { color: var(--danger); }
 .conn-edit {
   position: absolute; right: 8px; top: 50%; transform: translateY(-50%); display: none; place-items: center;
   width: 26px; height: 26px; border: none; border-radius: 6px; background: var(--bg); color: var(--text-2);
@@ -308,8 +311,6 @@ input[type="checkbox"].cb:indeterminate {
 .help { cursor: help; text-decoration: underline dotted; text-underline-offset: 3px; }
 .gap4 { gap: 4px; }
 .col-center { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-.side-ic.ok { color: var(--ok); }
-.side-ic.bad { color: var(--danger); }
 .tags { display: flex; gap: 3px; flex: none; }
 .type-tag.ro { display: grid; place-items: center; padding: 2px 4px; }
 .conn-row:hover .tags { visibility: hidden; }
