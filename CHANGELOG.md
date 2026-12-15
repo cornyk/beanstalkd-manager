@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.1.1] - unreleased
+## [0.1.1] - 2026-12-15
 
 ### Added
 - Disconnect button, next to the refresh button and on the connection in the list. It
