@@ -46,6 +46,7 @@
               <span class="type-tag ro" x-show="c.readOnly" :title="t('conn.readOnly')" x-html="icon('lock', 11)"></span>
             </span>
           </button>
+          <button class="conn-edit conn-off" x-show="conn === c.name || status[c.name] === 'ok'" @click.stop="disconnect(c.name)" :title="t('conn.disconnect')" x-html="icon('power', 14)"></button>
           <button class="conn-edit" @click.stop="openConnEditor(c.name)" :title="t('conn.edit')" x-html="icon('pencil', 14)"></button>
         </div>
       </template>
@@ -160,6 +161,7 @@
             </select>
           </label>
           <button class="btn icon-only" @click="refreshAll()" :title="t('tb.refresh') + ' (F5)'" :class="{spinning: refreshing}"><span x-html="icon('refresh')"></span></button>
+          <button class="btn icon-only" @click="disconnect(conn)" :title="t('conn.disconnect')"><span x-html="icon('power')"></span></button>
         </div>
 
         <div class="panes">
@@ -362,7 +364,7 @@
             <span class="muted sm" x-text="t('con.hint')"></span>
             <span class="grow"></span>
             <button class="btn ghost sm" @click="consoleLog = []" x-text="t('con.clear')"></button>
-            <button class="btn ghost sm" @click="closeConsole(true)" :title="t('con.disconnectHint')" x-text="t('con.disconnect')"></button>
+            <button class="btn ghost sm" @click="closeConsole(conn)" :title="t('con.disconnectHint')" x-text="t('con.disconnect')"></button>
             <button class="btn ghost sm icon-only" @click="toggleConsole()" :title="t('common.close')"><span x-html="icon('x', 14)"></span></button>
           </div>
           <div class="console-body">
@@ -419,7 +421,7 @@
   </main>
 
   <!-- ============ Modals ============ -->
-  <div class="modal-mask" x-show="modal.type" x-transition.opacity.duration.120ms @mousedown.self="closeModal()">
+  <div class="modal-mask" x-show="modal.type" x-transition.opacity.duration.120ms @mousedown.self="modal.type !== 'op' || modal.op?.finished ? closeModal() : null">
     <div class="modal" :class="{wide: ['conn', 'put', 'edit', 'stats'].includes(modal.type)}" role="dialog" aria-modal="true">
 
       <!-- Put / edit a job -->
@@ -616,6 +618,7 @@
             </template>
           </div>
           <div class="muted xs req-legend"><span class="req-mark">*</span><span x-text="t('conn.required')"></span></div>
+          <div class="note-warn sm" x-show="modal.held" x-text="t('conn.heldNote', {n: modal.held})"></div>
           <div class="error-box sm" x-show="connMissingText" x-text="connMissingText"></div>
 
           <div class="test-result" x-show="modal.test" :class="modal.test?.ok ? 'ok' : (modal.test?.warn ? 'warn' : 'err')">
@@ -649,6 +652,14 @@
         <div>
           <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('conn.deleteTitle')"></span></h3>
           <p x-text="t('conn.deleteBody', {name: modal.key})"></p>
+          <p x-show="modal.held" x-text="t('conn.heldNote', {n: modal.held})"></p>
+        </div>
+      </template>
+
+      <template x-if="modal.type === 'disconnect'">
+        <div>
+          <h3 class="danger-title"><span x-html="icon('alert', 18)"></span><span x-text="t('conn.heldTitle')"></span></h3>
+          <p x-text="t('conn.heldBody', {name: modal.key, n: modal.held})"></p>
         </div>
       </template>
 
@@ -661,9 +672,9 @@
           <button class="btn" @click="closeModal()" x-text="modal.type === 'stats' ? t('common.close') : t('common.cancel')"></button>
         </template>
         <button class="btn" x-show="!['op', 'stats'].includes(modal.type)"
-                :class="['delete', 'clear', 'connDelete'].includes(modal.type) ? 'danger solid' : 'primary'"
+                :class="['delete', 'clear', 'connDelete', 'disconnect'].includes(modal.type) ? 'danger solid' : 'primary'"
                 @click="confirmModal()" :disabled="modal.busy || (modal.type === 'clear' && modal.confirmText !== tube)"
-                x-text="t({move: 'move.confirm', kick: 'kick.confirm', pause: tubeInfo?.pause > 0 ? 'tube.resume' : 'tube.pause', delete: 'job.delete', clear: 'clear.confirm', hostKey: 'hk.trust', connDelete: 'conn.delete'}[modal.type] || 'common.ok')"></button>
+                x-text="t({move: 'move.confirm', kick: 'kick.confirm', pause: tubeInfo?.pause > 0 ? 'tube.resume' : 'tube.pause', delete: 'job.delete', clear: 'clear.confirm', hostKey: 'hk.trust', connDelete: 'conn.delete', disconnect: 'con.disconnect'}[modal.type] || 'common.ok')"></button>
       </div>
     </div>
   </div>

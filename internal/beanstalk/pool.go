@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"sync"
+	"time"
 )
 
 // Dialer opens a network connection to the server (directly or through an
@@ -18,9 +19,23 @@ type Pool struct {
 	sem  chan struct{}
 
 	mu     sync.Mutex
-	idle   []*Conn
+	idle   []idleConn
 	closed bool
 }
+
+type idleConn struct {
+	*Conn
+	since time.Time
+}
+
+// A connection that was idle for checkAfter is tried with a harmless command
+// before it is used: after the computer slept or the server restarted it is
+// dead, and changes are not repeated when they fail half-way. A dead one is
+// often silent, so the server gets checkTimeout to answer.
+var (
+	checkAfter   = 15 * time.Second
+	checkTimeout = 5 * time.Second
+)
 
 // NewPool returns a pool with at most size connections in use at once.
 func NewPool(dial Dialer, size int) *Pool {
@@ -63,7 +78,14 @@ func (p *Pool) get(ctx context.Context) (*Conn, error) {
 		c := p.idle[n-1]
 		p.idle = p.idle[:n-1]
 		p.mu.Unlock()
-		return c, nil
+		// Wall clock: Go's monotonic clock stands still while the computer sleeps.
+		idle := time.Now().Round(0).Sub(c.since)
+		if (idle >= 0 && idle < checkAfter) || c.alive(ctx) {
+			return c.Conn, nil
+		}
+		// The others are most likely dead too.
+		p.mu.Lock()
+		p.dropIdle()
 	}
 	p.mu.Unlock()
 	nc, err := p.dial(ctx)
@@ -71,6 +93,25 @@ func (p *Pool) get(ctx context.Context) (*Conn, error) {
 		return nil, err
 	}
 	return NewConn(nc), nil
+}
+
+// alive reports whether the server still answers on c; if not, c is closed.
+func (c *Conn) alive(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	_, err := c.ListTubeUsed(ctx)
+	if err != nil {
+		c.Close()
+	}
+	return err == nil
+}
+
+// dropIdle closes the idle connections. p.mu must be held.
+func (p *Pool) dropIdle() {
+	for _, c := range p.idle {
+		c.Close()
+	}
+	p.idle = nil
 }
 
 func (p *Pool) put(c *Conn) {
@@ -81,14 +122,11 @@ func (p *Pool) put(c *Conn) {
 		// A broken connection usually means the server restarted or the
 		// tunnel dropped: the idle ones are most likely dead too.
 		if c.broken {
-			for _, ic := range p.idle {
-				ic.Close()
-			}
-			p.idle = nil
+			p.dropIdle()
 		}
 		return
 	}
-	p.idle = append(p.idle, c)
+	p.idle = append(p.idle, idleConn{c, time.Now().Round(0)})
 }
 
 // Open dials a connection outside the pool, for long-lived sessions such as
@@ -107,8 +145,5 @@ func (p *Pool) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
-	for _, c := range p.idle {
-		c.Close()
-	}
-	p.idle = nil
+	p.dropIdle()
 }

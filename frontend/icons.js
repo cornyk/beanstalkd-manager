@@ -19,6 +19,7 @@ const ICON_PATHS = {
   sidebar: 'M4 5h16v14H4zM9.5 5v14',
   upload: 'M12 15V4M7.5 8.5 12 4l4.5 4.5M5 20h14',
   download: 'M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14',
+  power: 'M12 3.5v8M7.2 6.6a8 8 0 1 0 9.6 0',
   trash: 'M4 7h16M9.5 7V4.5h5V7M6 7l1 13h10l1-13M10 11v5.5M14 11v5.5',
   refresh: 'M20 11.5A8 8 0 0 0 5.6 6.4L4 8M4 4v4h4M4 12.5a8 8 0 0 0 14.4 5.1L20 16M20 20v-4h-4',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',

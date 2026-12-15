@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -548,5 +550,169 @@ func TestIntegrationConnectErrors(t *testing.T) {
 	f.SecretsFrom, f.SSHPassword = "", ""
 	if _, err := a.TestConnection(*f); err == nil {
 		t.Fatal("TestConnection without a password must fail")
+	}
+}
+
+// A connection not used for idleAfter is closed, unless an operation runs on
+// it, and the next request opens it again.
+func TestIdleAndDisconnect(t *testing.T) {
+	e := newEnv(t)
+	a := e.app
+	open := func() *server {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.servers["direct"]
+	}
+	s := get(a.srv("direct", false)).must(t)
+	start := time.Now()
+	a.closeIdle(start.Add(idleAfter - time.Minute))
+	if open() != s {
+		t.Fatal("closed too early")
+	}
+	release := a.hold(s)
+	a.closeIdle(start.Add(2 * idleAfter))
+	if err := a.Disconnect("direct"); err == nil || open() != s {
+		t.Fatalf("closed during an operation: %v", err)
+	}
+	release()
+	a.closeIdle(start.Add(2 * idleAfter))
+	if open() != nil {
+		t.Fatal("an idle connection must be closed")
+	}
+	get(a.Overview("direct")).must(t) // opens it again
+	if err := a.Disconnect("direct"); err != nil || open() != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if err := a.Disconnect("direct"); err != nil {
+		t.Fatalf("Disconnect twice: %v", err)
+	}
+}
+
+// Closing a connection gives back the jobs its console has reserved, so it
+// stays open while the console holds one or waits for one.
+func TestIntegrationIdleConsole(t *testing.T) {
+	e := newEnv(t)
+	a := e.app
+	id := e.put(t, "direct", "x", 0)
+	open := func() bool {
+		a.closeIdle(time.Now().Add(2 * idleAfter))
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.servers["direct"] != nil
+	}
+	send := func(line string) {
+		t.Helper()
+		get(a.ConsoleSend("direct", line, "", "text")).must(t)
+	}
+	send("watch " + e.tube)
+	send("reserve-with-timeout 1")
+	if !open() || a.ConsoleHeld("direct") != 1 {
+		t.Fatalf("closed while the console holds a job (%d held)", a.ConsoleHeld("direct"))
+	}
+	// Once the reservation is gone (here: deleted), nothing is held any more.
+	send(fmt.Sprintf("delete %d", id))
+	if n := a.ConsoleHeld("direct"); n != 0 {
+		t.Fatalf("%d jobs held after the delete", n)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := a.ConsoleSend("direct", "reserve", "", "text"); done <- err }()
+	time.Sleep(300 * time.Millisecond)
+	if !open() {
+		t.Fatal("closed while the console waits for a job")
+	}
+	a.ConsoleCancel("direct")
+	<-done
+	if open() {
+		t.Fatal("an idle console must not keep the connection open")
+	}
+}
+
+// A jump host that accepts connections but never answers must not block
+// disconnecting, reloading the config or quitting.
+func TestSilentJumpHost(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	p := filepath.Join(dir, "c.yaml")
+	yaml := fmt.Sprintf("connections:\n  - {name: h, host: x, ssh: {host: 127.0.0.1, port: %d, user: u, password: p}}\n", l.Addr().(*net.TCPAddr).Port)
+	if err := os.WriteFile(p, []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvConfigPath, p)
+	for what, act := range map[string]func(a *App){
+		"Disconnect": func(a *App) { a.Disconnect("h") },
+		"reload": func(a *App) {
+			os.WriteFile(p, []byte("connections: []\n"), 0o600)
+			a.LoadConfig()
+			os.WriteFile(p, []byte(yaml), 0o600)
+		},
+		"shutdown": func(a *App) { a.shutdown(context.Background()) },
+	} {
+		for _, use := range []func(a *App){
+			func(a *App) { a.Connect("h") },
+			func(a *App) { a.ConsoleState("h") },
+		} {
+			a := NewApp()
+			a.LoadConfig()
+			ended := make(chan bool)
+			go func() { use(a); close(ended) }()
+			time.Sleep(200 * time.Millisecond)
+			start := time.Now()
+			act(a)
+			<-ended
+			if d := time.Since(start); d > 2*time.Second {
+				t.Errorf("%s took %v", what, d)
+			}
+		}
+	}
+}
+
+// Editing one connection must not close the others: the console gives back
+// its jobs then, and running operations fail.
+func TestIntegrationReloadKeepsOthers(t *testing.T) {
+	e := newEnv(t)
+	a := e.app
+	e.put(t, "direct", "x", 0)
+	for _, line := range []string{"watch " + e.tube, "reserve-with-timeout 1"} {
+		get(a.ConsoleSend("direct", line, "", "text")).must(t)
+	}
+	st := get(a.DeleteConnection("refused")).must(t)
+	if n := a.ConsoleHeld("direct"); n != 1 || !slices.Equal(st.Kept, []string{"direct"}) {
+		t.Fatalf("another connection was closed: %d held, kept %v", n, st.Kept)
+	}
+	s := get(a.srv("direct", false)).must(t)
+	release := a.hold(s)
+	if _, err := a.DeleteConnection("direct"); err == nil {
+		t.Fatal("deleted while an operation runs")
+	}
+	release()
+	f := get(a.GetConnection("direct")).must(t)
+	f.ReadOnly = true
+	if st = get(a.SaveConnection("direct", *f)).must(t); len(st.Kept) != 0 {
+		t.Fatalf("a changed connection must be closed: %v", st.Kept)
+	}
+	if !get(a.Overview("direct")).must(t).ReadOnly {
+		t.Fatal("the change has no effect")
+	}
+}
+
+// Reservations end with their TTR, without asking the server.
+func TestIntegrationConsoleTTR(t *testing.T) {
+	e := newEnv(t)
+	a := e.app
+	e.put(t, "direct", "x", 0)
+	for _, line := range []string{"watch " + e.tube, "reserve-with-timeout 1"} {
+		get(a.ConsoleSend("direct", line, "", "text")).must(t)
+	}
+	s := get(a.srv("direct", false)).must(t)
+	s.console.lastMu.Lock()
+	s.console.lastAt = s.console.lastAt.Add(-time.Hour)
+	s.console.lastMu.Unlock()
+	if n := a.ConsoleHeld("direct"); n != 0 {
+		t.Fatalf("%d jobs held long after the TTR", n)
 	}
 }

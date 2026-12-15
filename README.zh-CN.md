@@ -24,6 +24,7 @@
 - **控制台**：一条独立连接，直接输入协议命令（`use`、`watch`、`reserve`、`release`、`touch` 等），旁边列出它取出的任务。
 - **SSH 跳板机**：登录方式三选一（SSH agent、私钥文件、密码，和 DataGrip、DBeaver 的做法一样）。第一次连接时显示主机指纹，确认后才连接。
 - **可调整的布局**：连接栏、tube 列表、任务详情的边缘都可以拖动调整宽度（双击边缘恢复默认），连接栏也可以整个收起。
+- **断开连接**：可以手动断开；空闲 30 分钟后也会自动断开（控制台还占着任务时不会断开），下次操作时自动重连。
 - **只读连接**：适合生产环境，界面和后端都会拒绝一切修改。
 - **浅色、深色、跟随系统**三种主题，**简体中文、繁体中文、英文**三种语言。
 - **macOS（Intel 和 Apple 芯片）、Windows、Linux** 原生程序，10–20 MB 左右。
@@ -177,7 +178,7 @@ GitHub Actions（[`.github/workflows/build.yml`](.github/workflows/build.yml)）
 ## 开发
 
 ```sh
-scripts/test.sh                 # 单元测试 + 集成测试（在 Docker 里启动 beanstalkd 和 SSH 服务器）
+scripts/test.sh                 # 全部测试：单元、集成、界面（在 Docker 里启动 beanstalkd 和 SSH 服务器）
 scripts/dev.sh go test ./...    # 只跑单元测试
 scripts/build.sh linux && scripts/gui-smoke.sh /tmp/shots   # 在 Xvfb 中运行真实程序并截图
 ```

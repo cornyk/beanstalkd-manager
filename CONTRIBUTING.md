@@ -18,13 +18,19 @@ full toolchain.
 
 ```sh
 wails dev                          # run the app with live reload
-scripts/test.sh                    # all tests, including integration tests (needs Docker)
+scripts/test.sh                    # everything: format, vet, all Go and UI tests (needs Docker)
 scripts/test.sh ./internal/beanstalk/ -run Scan   # some packages / tests only
-scripts/dev.sh go test ./...       # unit tests only
+scripts/dev.sh go test ./...       # Go unit tests only
+scripts/test-frontend.sh           # UI tests only (Node.js 22+ or Docker, no npm packages)
 ```
 
 On Linux, add `-tags webkit2_41` to `go` and `wails` commands (the Docker helper
 already does).
+
+Without arguments `scripts/test.sh` also fails when a test was *skipped*: integration
+tests skip themselves when their server is missing. The UI tests in `test/frontend` run
+the scripts of `frontend/` without a browser, with a fake backend and clock, and check
+every Alpine expression in `index.html`.
 
 `scripts/test.sh` starts beanstalkd and an OpenSSH server (the jump host) on a
 private Docker network; beanstalkd is only reachable on that network, so the tunnel
@@ -33,8 +39,8 @@ tests really go through SSH. To try the app against sample data, run
 
 ## Pull request checklist
 
-- `gofmt` clean, `go vet ./...` passes, and `scripts/test.sh` passes.
-- Bug fixes come with a test that fails without the fix.
+- `scripts/test.sh` (without arguments) passes.
+- Bug fixes and new behavior come with tests, in Go or in `test/frontend`.
 - **Every user-visible string is translated** into `zh-CN`, `zh-TW` and `en`:
   backend messages in `internal/i18n/i18n.go`, UI strings in `frontend/i18n.js`.
   `go test ./internal/i18n` checks that keys exist and that each call passes the
@@ -52,5 +58,7 @@ tests really go through SSH. To try the app against sample data, run
 
 1. Update `productVersion` in `wails.json` and move the "Unreleased" changelog
    entries under the new version.
-2. Tag the commit `vX.Y.Z` and push the tag. The workflow builds all packages and
-   creates the GitHub release.
+2. Run `scripts/test.sh` without arguments on the commit to release. All tests must run
+   and pass; none may be skipped, disabled or left for later.
+3. Tag the commit `vX.Y.Z` and push the tag. The workflow runs the same full tests
+   again, and only then builds all packages and creates the GitHub release.

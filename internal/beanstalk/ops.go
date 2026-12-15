@@ -580,7 +580,7 @@ func (c *Conn) BuryJob(ctx context.Context, id uint64) error {
 		return err
 	}
 	if err := c.Bury(ctx, id, st.Pri); err != nil {
-		_ = c.Release(ctx, id, st.Pri, 0)
+		_ = c.restoreMany(ctx, []*JobStats{st})
 		return err
 	}
 	return nil

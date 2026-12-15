@@ -93,16 +93,21 @@ func find(n *node, key string) *node {
 	return nil
 }
 
-// laravelSummary recognizes a Laravel queue payload ("displayName",
-// "job": "Illuminate\\Queue\\CallQueuedHandler@call", "data.command" holding
-// the serialized job) and returns a short summary of it.
+// laravelSummary recognizes a Laravel queue payload and returns a short
+// summary of it. "job" names the handler: for job classes it is
+// "Illuminate\\Queue\\CallQueuedHandler@call" and "data.command" holds the
+// serialized job; Queue::push('Class@method', $data) puts its own data there.
+// Laravel 4 and 5.0–5.3 send no "displayName".
 func laravelSummary(n *node) (string, bool) {
 	job, data := find(n, "job"), find(n, "data")
 	if job == nil || job.kind != kString || data == nil {
 		return "", false
 	}
 	cmd := find(data, "command")
-	if find(n, "displayName") == nil && (cmd == nil || cmd.kind != kString) {
+	if cmd != nil && cmd.kind != kString {
+		cmd = nil
+	}
+	if find(n, "displayName") == nil && cmd == nil && !laravelHandler.MatchString(job.str) {
 		return "", false
 	}
 	var b strings.Builder
@@ -120,18 +125,72 @@ func laravelSummary(n *node) (string, bool) {
 	if name := find(data, "commandName"); name != nil && name.kind == kString {
 		fmt.Fprintf(&b, "%-13s %s\n", "commandName", strconv.Quote(name.str))
 	}
-	if cmd != nil && cmd.kind == kString {
-		b.WriteString("\ncommand:\n")
-		if php, err := parsePHP([]byte(cmd.str)); err == nil {
-			expandStrings(php, 1)
-			b.WriteString(render(php))
-		} else if raw, ok := decodeBase64(cmd.str); ok { // encrypted or base64 commands
-			b.WriteString(fmt.Sprintf("<%d bytes, Base64: %s>", len(raw), shortHex(raw)))
-		} else {
-			b.WriteString(strconv.Quote(cmd.str))
-		}
+	if cmd == nil {
+		expandStrings(data, 1)
+		b.WriteString("\ndata:\n" + render(data))
+		return b.String(), true
+	}
+	b.WriteString("\ncommand:\n")
+	if php, err := parsePHP([]byte(cmd.str)); err == nil {
+		expandStrings(php, 1)
+		b.WriteString(render(php))
+	} else if laravelEncrypted(cmd.str) {
+		b.WriteString("<encrypted (ShouldBeEncrypted): only the application can read it, with its APP_KEY>")
+	} else if raw, ok := decodeBase64(cmd.str); ok {
+		b.WriteString(fmt.Sprintf("<%d bytes, Base64: %s>", len(raw), shortHex(raw)))
+	} else {
+		b.WriteString(strconv.Quote(cmd.str))
 	}
 	return b.String(), true
+}
+
+// laravelHandler matches "Class@method".
+var laravelHandler = regexp.MustCompile(`^[A-Za-z_][\w\\]*@[A-Za-z_]\w*$`)
+
+// laravelEncrypted reports whether s is the output of Laravel's encrypter:
+// Base64 of a JSON object with "iv", "value" and "mac".
+func laravelEncrypted(s string) bool {
+	raw, ok := decodeBase64(s)
+	if !ok {
+		return false
+	}
+	n, err := parseJSON(raw)
+	return err == nil && find(n, "iv") != nil && find(n, "value") != nil && find(n, "mac") != nil
+}
+
+var (
+	laravelJob   = regexp.MustCompile(`"job":\s*"((?:[^"\\]|\\.)+)"`)
+	laravelNames = []*regexp.Regexp{
+		regexp.MustCompile(`"displayName":\s*"((?:[^"\\]|\\.)+)"`),
+		regexp.MustCompile(`"commandName":\s*"((?:[^"\\]|\\.)+)"`),
+	}
+)
+
+// laravelName returns the job class of a Laravel payload, "" for other text.
+// s may be cut, so it is searched instead of parsed.
+func laravelName(s string) string {
+	if !strings.HasPrefix(s, "{") || !strings.Contains(s, `"data":`) {
+		return ""
+	}
+	text := func(re *regexp.Regexp) (v string) {
+		if m := re.FindStringSubmatch(s); m != nil {
+			_ = json.Unmarshal([]byte(`"`+m[1]+`"`), &v) // "" when it is not valid
+		}
+		return v
+	}
+	job := text(laravelJob)
+	if job == "" {
+		return ""
+	}
+	for _, re := range laravelNames {
+		if v := text(re); v != "" {
+			return v
+		}
+	}
+	if laravelHandler.MatchString(job) {
+		return job
+	}
+	return ""
 }
 
 // ---- PHP serialize ----
@@ -197,7 +256,7 @@ func (p *phpParser) quoted(n int) (string, error) {
 	if err := p.expect('"'); err != nil {
 		return "", err
 	}
-	if p.pos+n > len(p.s) {
+	if n > len(p.s)-p.pos { // not p.pos+n: a huge n would overflow
 		return "", p.errf("string runs past the end")
 	}
 	v := string(p.s[p.pos : p.pos+n])
@@ -302,7 +361,7 @@ func (p *phpParser) value(depth int) (*node, error) {
 			return nil, err
 		}
 		if t == 'C' { // custom serialization: count bytes of opaque data
-			if p.pos+count+1 > len(p.s) {
+			if count >= len(p.s)-p.pos {
 				return nil, p.errf("data runs past the end")
 			}
 			data := string(p.s[p.pos : p.pos+count])

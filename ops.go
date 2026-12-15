@@ -43,13 +43,14 @@ type progressFunc func(done, total int64)
 // emit sends an event to the UI (not in tests, which have no Wails context).
 func (a *App) emit(name string, data any) {
 	if a.live {
-		runtime.EventsEmit(a.ctx, name, data)
+		eventsEmit(a.ctx, name, data)
 	}
 }
 
 // startOp runs fn in the background and returns its ID. Progress events are
 // throttled.
-func (a *App) startOp(fn func(ctx context.Context, progress progressFunc) (int64, error)) string {
+func (a *App) startOp(s *server, fn func(ctx context.Context, progress progressFunc) (int64, error)) string {
+	release := a.hold(s)
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.opsMu.Lock()
 	a.opSeq++
@@ -71,6 +72,7 @@ func (a *App) startOp(fn func(ctx context.Context, progress progressFunc) (int64
 	go func() {
 		done, err := fn(ctx, progress)
 		cancel()
+		release()
 		a.opsMu.Lock()
 		delete(a.ops, id)
 		a.opsMu.Unlock()
@@ -112,7 +114,7 @@ func (a *App) ClearTube(name, tube, state string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return a.startOp(func(ctx context.Context, progress progressFunc) (int64, error) {
+	return a.startOp(s, func(ctx context.Context, progress progressFunc) (int64, error) {
 		var n int64
 		err := s.pool.Do(ctx, func(c *beanstalk.Conn) error {
 			var err error
@@ -203,18 +205,19 @@ func (a *App) ExportJobs(name string, req ExportRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer a.hold(s)() // the file dialog may stay open for long
 	def := "jobs"
 	if req.Tube != "" {
 		def = req.Tube
 	}
-	p, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	p, err := saveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title: i18n.T("dlg.export"), DefaultFilename: strings.NewReplacer("/", "_", ";", "_").Replace(def) + ".jsonl",
 		Filters: []runtime.FileFilter{{DisplayName: i18n.T("dlg.jsonl"), Pattern: "*.jsonl"}},
 	})
 	if err != nil || p == "" {
 		return "", err
 	}
-	return a.startOp(func(ctx context.Context, progress progressFunc) (int64, error) {
+	return a.startOp(s, func(ctx context.Context, progress progressFunc) (int64, error) {
 		return exportJobs(ctx, s, req, p, progress)
 	}), nil
 }
@@ -329,11 +332,12 @@ func (a *App) ImportJobs(name, tube string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	defer a.hold(s)() // the file dialog may stay open for long
 	tube = strings.TrimSpace(tube)
 	if tube != "" && !beanstalk.ValidTube(tube) {
 		return "", badTube(tube)
 	}
-	p, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+	p, err := openFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title:   i18n.T("dlg.import"),
 		Filters: []runtime.FileFilter{{DisplayName: i18n.T("dlg.jsonl"), Pattern: "*.jsonl;*.json;*.txt"}},
 	})
@@ -344,7 +348,7 @@ func (a *App) ImportJobs(name, tube string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return a.startOp(func(ctx context.Context, progress progressFunc) (int64, error) {
+	return a.startOp(s, func(ctx context.Context, progress progressFunc) (int64, error) {
 		return importJobs(ctx, s, jobs, progress)
 	}), nil
 }

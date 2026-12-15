@@ -105,17 +105,17 @@ func views(b []byte, layers []string, depth int) ([]View, string) {
 		t := strings.TrimSpace(s)
 		if t != "" && (t[0] == '{' || t[0] == '[') {
 			if n, err := parseJSON([]byte(t)); err == nil {
-				// JSON first (the most common format), then the Laravel summary,
-				// then the JSON as sent when expanding nested data changed it.
+				// The Laravel summary first when it is one, then the JSON, then
+				// the JSON as sent when expanding nested data changed it.
 				laravel, isLaravel := laravelSummary(n)
 				var pretty bytes.Buffer
 				json.Indent(&pretty, []byte(t), "", "  ")
 				expandStrings(n, depth)
 				expanded := render(n)
-				add("json", expanded, "json")
 				if isLaravel {
 					add("laravel", laravel, "json")
 				}
+				add("json", expanded, "json")
 				if expanded != pretty.String() {
 					add("jsonRaw", pretty.String(), "json")
 				}
@@ -281,7 +281,8 @@ func hexDump(b []byte) string {
 	return sb.String()
 }
 
-// Preview returns a one-line summary of body for job lists.
+// Preview returns a one-line summary of body for job lists. Laravel jobs
+// start with their class name.
 func Preview(body []byte, max int) string {
 	// The body may have been cut in the middle of a character.
 	for i := 1; i <= 3 && i < len(body); i++ {
@@ -296,6 +297,9 @@ func Preview(body []byte, max int) string {
 	if utf8.Valid(body) {
 		s := strings.Join(strings.Fields(string(body)), " ")
 		if printable(s) || s == "" {
+			if name := laravelName(s); name != "" {
+				s = name + "  " + s
+			}
 			if len([]rune(s)) > max {
 				s = string([]rune(s)[:max]) + "…"
 			}

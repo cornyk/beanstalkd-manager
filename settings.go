@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wailsapp/wails/v2/pkg/runtime"
-
 	"github.com/cornyk/beanstalkd-manager/internal/config"
 	"github.com/cornyk/beanstalkd-manager/internal/i18n"
 )
@@ -75,7 +73,7 @@ func (a *App) SaveSettings(s Settings, systemLang string) (Settings, error) {
 // The frontend calls it on start-up, before LoadConfig.
 func (a *App) ApplyLanguage(lang string) {
 	i18n.Set(lang)
-	if a.ctx != nil {
-		runtime.WindowSetTitle(a.ctx, i18n.T("app.title"))
+	if a.live {
+		windowSetTitle(a.ctx, i18n.T("app.title"))
 	}
 }

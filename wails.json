@@ -11,7 +11,7 @@
   },
   "info": {
     "productName": "Beanstalkd Manager",
-    "productVersion": "0.1.0",
+    "productVersion": "0.1.1",
     "comments": "Desktop manager for beanstalkd job queues",
     "copyright": "Copyright (c) 2026 The Beanstalkd Manager Authors. MIT License."
   }

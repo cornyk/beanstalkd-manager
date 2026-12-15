@@ -245,12 +245,24 @@ func loadDoc(path string) (*yaml.Node, error) {
 		return nil, i18n.Errorf("cfg.broken", err)
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) == 0 {
-		doc = yaml.Node{Kind: yaml.DocumentNode, HeadComment: doc.HeadComment, Content: []*yaml.Node{{}}}
+		// The decoder drops the comments of a file that holds nothing else.
+		doc = yaml.Node{Kind: yaml.DocumentNode, HeadComment: onlyComments(data), Content: []*yaml.Node{{}}}
 	}
 	if root := doc.Content[0]; root.Kind != yaml.MappingNode { // empty or null document
 		*root = yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", HeadComment: root.HeadComment}
 	}
 	return &doc, nil
+}
+
+// onlyComments returns the comment lines of data.
+func onlyComments(data []byte) string {
+	var out []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if l = strings.TrimSpace(l); l == "" || strings.HasPrefix(l, "#") {
+			out = append(out, l)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }
 
 // connectionsSeq returns the "connections" sequence of doc, creating it (or
@@ -261,8 +273,17 @@ func connectionsSeq(doc *yaml.Node) *yaml.Node {
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		if root.Content[i].Value == "connections" {
 			v := root.Content[i+1]
-			if v.Kind != yaml.SequenceNode {
-				*v = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", HeadComment: v.HeadComment, LineComment: v.LineComment, FootComment: v.FootComment}
+			if v.Kind != yaml.SequenceNode || len(v.Content) == 0 {
+				// A comment behind "connections:" moves above it: the encoder drops
+				// it in front of a list.
+				key := root.Content[i]
+				for _, c := range []string{key.LineComment, v.HeadComment, v.LineComment} {
+					if c != "" {
+						key.HeadComment = strings.TrimPrefix(key.HeadComment+"\n"+c, "\n")
+					}
+				}
+				key.LineComment = ""
+				*v = yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq", FootComment: v.FootComment}
 			}
 			v.Style &^= yaml.FlowStyle
 			return v

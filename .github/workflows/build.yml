@@ -33,8 +33,10 @@ jobs:
             echo "::error::tag $GITHUB_REF_NAME does not match productVersion $version in wails.json"
             exit 1
           fi
-      - name: Unit and integration tests
-        run: scripts/test.sh -count=1
+      # Everything: no package is built, and so no release made, unless every Go
+      # and UI test ran and passed (skipped tests fail the run).
+      - name: All tests
+        run: scripts/test.sh
 
   linux-windows:
     needs: test

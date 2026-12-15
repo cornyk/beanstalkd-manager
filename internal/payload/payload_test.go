@@ -67,8 +67,7 @@ func TestLaravel(t *testing.T) {
 	cmd := strings.ReplaceAll(strings.ReplaceAll(laravelCommand, `\`, `\\`), "\x00", `\u0000`)
 	body := `{"uuid":"9b1c","displayName":"App\\Jobs\\SendWelcome","job":"Illuminate\\Queue\\CallQueuedHandler@call","maxTries":null,"timeout":null,"data":{"commandName":"App\\Jobs\\SendWelcome","command":"` + strings.ReplaceAll(cmd, `"`, `\"`) + `"}}`
 	r := Decode([]byte(body))
-	// JSON comes first: it is the format people read most.
-	if !strings.HasPrefix(kinds(r), "json,laravel,jsonRaw,") {
+	if !strings.HasPrefix(kinds(r), "laravel,json,jsonRaw,") {
 		t.Fatalf("views = %s", kinds(r))
 	}
 	s := view(t, r, "laravel").Text
@@ -79,6 +78,44 @@ func TestLaravel(t *testing.T) {
 	}
 	if strings.Contains(s, "maxTries") {
 		t.Error("null fields should be left out of the summary")
+	}
+}
+
+func TestLaravelVariants(t *testing.T) {
+	const handler = `"job":"Illuminate\\Queue\\CallQueuedHandler@call"`
+	encrypted := base64.StdEncoding.EncodeToString([]byte(`{"iv":"AAAA","value":"BBBB","mac":"cc","tag":""}`))
+	for _, c := range []struct{ name, body, want, preview string }{
+		{"encrypted", `{"displayName":"App\\Jobs\\Secret",` + handler + `,"data":{"commandName":"App\\Jobs\\Secret","command":"` + encrypted + `"}}`, "<encrypted (ShouldBeEncrypted)", `App\Jobs\Secret  {`},
+		{"own Base64 command", `{"displayName":"X",` + handler + `,"data":{"command":"AAECAwQFBgcICQoLDA0ODw=="}}`, "<16 bytes, Base64: 0001", "X  {"},
+		{"5.0-5.3: no displayName", `{` + handler + `,"data":{"commandName":"App\\Jobs\\Old","command":"O:12:\"App\\Jobs\\Old\":0:{}"}}`, `App\Jobs\Old {}`, `App\Jobs\Old  {`},
+		{"Queue::push with data", `{"displayName":"App\\Jobs\\Old","job":"App\\Jobs\\Old@fire","data":{"id":12345678901234567890}}`, `"id": 12345678901234567890`, `App\Jobs\Old  {`},
+		{"Laravel 4", `{"job":"SendEmail@fire","data":{"to":"a@b.c"}}`, `"to": "a@b.c"`, "SendEmail@fire  {"},
+		{"data.command that is no text", `{"displayName":"X","job":"X","data":{"command":{"a":1}}}`, `"a": 1`, "X  {"},
+	} {
+		r := Decode([]byte(c.body))
+		if r.Views[0].Kind != "laravel" || !strings.Contains(r.Views[0].Text, c.want) {
+			t.Errorf("%s: %s\n%s", c.name, kinds(r), r.Views[0].Text)
+		}
+		if p := Preview([]byte(c.body), 200); !strings.HasPrefix(p, c.preview) {
+			t.Errorf("%s: preview %q", c.name, p)
+		}
+	}
+	// The list reads only the start of large bodies.
+	if p := Preview([]byte(`{"uuid":"u","displayName":"App\\Jobs\\Big",`+handler+`,"data":{"commandName":"App\\Jo`), 12); p != `App\Jobs\Big…` {
+		t.Errorf("cut preview %q", p)
+	}
+	for _, other := range []string{
+		`{"version":1,"task_id":"mail-delivery-11","name":"mail.send","payload":{"delivery_id":11,"site_id":2}}`,
+		`{"job":"send","data":{"id":1}}`,
+		`{"job":"ops@example.com","data":{"id":1}}`,
+		`{"displayName":"x","data":{}}`,
+	} {
+		if r := Decode([]byte(other)); r.Views[0].Kind != "json" {
+			t.Errorf("%s: %s", other, kinds(r))
+		}
+		if p := Preview([]byte(other), 500); p != other {
+			t.Errorf("preview %q", p)
+		}
 	}
 }
 

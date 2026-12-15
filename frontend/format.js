@@ -55,6 +55,37 @@ function highlight(text, syntax) {
   return escapeHtml(text);
 }
 
+// indentJSON re-indents JSON text (0: on one line). Only the white space
+// changes: parsing and writing it again would round large numbers such as
+// 64-bit IDs and turn 1.0 into 1. It throws when the text is not JSON.
+function indentJSON(text, indent) {
+  JSON.parse(text);
+  const pad = () => (indent ? '\n' + ' '.repeat(depth * indent) : '');
+  let out = '', depth = 0, empty = false; // empty: an object or array has just been opened
+  for (let i = 0; i < text.length;) {
+    const c = text[i];
+    if (c <= ' ') { i++; continue; }
+    let end = i + 1;
+    if (c === '"') { // no regular expression: very long strings overflow its stack
+      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      end++;
+    } else if (!'{}[],:'.includes(c)) while (end < text.length && !' \t\r\n{}[],:'.includes(text[end])) end++;
+    if (c === '}' || c === ']') {
+      depth--;
+      out += (empty ? '' : pad()) + c; // empty ones stay on one line
+    } else {
+      if (empty) out += pad();
+      if (c === '{' || c === '[') { depth++; out += c; }
+      else if (c === ',') out += c + pad();
+      else if (c === ':') out += indent ? ': ' : ':';
+      else out += text.slice(i, end);
+    }
+    empty = c === '{' || c === '[';
+    i = end;
+  }
+  return out;
+}
+
 // Durations in seconds: "45s", "3m 12s", "2h 5m", "3d 4h".
 function fmtDur(sec) {
   if (sec == null || isNaN(sec)) return '';

@@ -148,6 +148,7 @@ var messages = map[string]msg{
 
 	// App layer
 	"app.readonly":      {ZhCN: "连接“%s”是只读模式，不能修改", ZhTW: "連線「%s」是唯讀模式，不能修改", En: "Connection \"%s\" is read-only"},
+	"app.connbusy":      {ZhCN: "这个连接上还有导入、导出等操作在运行，请等它结束或先取消", ZhTW: "這個連線上還有匯入、匯出等操作在執行，請等它結束或先取消", En: "An operation such as an import or export is still running on this connection; wait for it or cancel it first"},
 	"app.notconnected":  {ZhCN: "尚未连接到“%s”", ZhTW: "尚未連線到「%s」", En: "Not connected to \"%s\""},
 	"app.badbody":       {ZhCN: "内容不是有效的 %s: %v", ZhTW: "內容不是有效的 %s: %v", En: "The body is not valid %s: %v"},
 	"app.badencoding":   {ZhCN: "未知的内容编码 %q", ZhTW: "未知的內容編碼 %q", En: "Unknown body encoding %q"},

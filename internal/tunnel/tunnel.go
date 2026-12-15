@@ -191,15 +191,27 @@ var probeKey = func() ssh.PublicKey {
 // keepAlive is how often an idle tunnel is checked.
 const keepAlive = 30 * time.Second
 
+// A tunnel that did not answer for checkAfter is tried before it is used:
+// after the computer slept it is dead but silent, and opening a connection
+// through it would wait for the whole request timeout.
+var (
+	checkAfter   = 15 * time.Second
+	checkTimeout = 5 * time.Second
+)
+
 // Tunnel holds one SSH connection to the jump host and opens TCP connections
 // through it. It reconnects when the SSH connection has been lost.
 type Tunnel struct {
 	cfg Config
 	kh  KnownHosts
 
-	mu     sync.Mutex
+	ctx     context.Context // ends when the tunnel is closed
+	cancel  context.CancelFunc
+	dialing chan struct{} // held while connecting: one attempt at a time
+
+	mu     sync.Mutex // never held during network calls, so Close does not wait
 	client *ssh.Client
-	closed bool
+	seen   time.Time // last answer of client
 }
 
 // New returns a tunnel; it connects on the first Dial.
@@ -207,7 +219,8 @@ func New(cfg Config, kh KnownHosts) *Tunnel {
 	if cfg.Port == 0 {
 		cfg.Port = 22
 	}
-	return &Tunnel{cfg: cfg, kh: kh}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Tunnel{cfg: cfg, kh: kh, ctx: ctx, cancel: cancel, dialing: make(chan struct{}, 1)}
 }
 
 // Dial opens a TCP connection to addr as seen from the jump host.
@@ -219,6 +232,7 @@ func (t *Tunnel) Dial(ctx context.Context, addr string) (net.Conn, error) {
 		}
 		conn, err := client.DialContext(ctx, "tcp", addr)
 		if err == nil {
+			t.answered(client)
 			return conn, nil
 		}
 		var oe *ssh.OpenChannelError
@@ -238,14 +252,88 @@ func (t *Tunnel) Check(ctx context.Context) error {
 }
 
 func (t *Tunnel) connect(ctx context.Context) (*ssh.Client, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.closed {
+	select {
+	case t.dialing <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-t.ctx.Done():
 		return nil, net.ErrClosed
 	}
-	if t.client != nil {
-		return t.client, nil
+	defer func() { <-t.dialing }()
+	if c := t.current(ctx); c != nil {
+		return c, nil
 	}
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(t.ctx, cancel)()
+	client, err := t.login(dctx)
+	if t.ctx.Err() != nil {
+		if client != nil {
+			client.Close()
+		}
+		return nil, net.ErrClosed
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	t.client, t.seen = client, wallNow()
+	t.mu.Unlock()
+	go t.keepAlive(client)
+	return client, nil
+}
+
+// wallNow is the time without Go's monotonic clock, which stands still while
+// the computer sleeps.
+func wallNow() time.Time { return time.Now().Round(0) }
+
+// answered notes that client works.
+func (t *Tunnel) answered(client *ssh.Client) {
+	t.mu.Lock()
+	if t.client == client {
+		t.seen = wallNow()
+	}
+	t.mu.Unlock()
+}
+
+// current returns the SSH connection if there is one that works.
+func (t *Tunnel) current(ctx context.Context) *ssh.Client {
+	t.mu.Lock()
+	client, idle := t.client, wallNow().Sub(t.seen)
+	t.mu.Unlock()
+	if client == nil || (idle >= 0 && idle < checkAfter) {
+		return client
+	}
+	if ping(ctx, client, checkTimeout) {
+		t.answered(client)
+		return client
+	}
+	// Only stop using it: connections opened through it may be busy with a
+	// large transfer that delays the answer. keepAlive closes it if it is dead.
+	t.mu.Lock()
+	if t.client == client {
+		t.client = nil
+	}
+	t.mu.Unlock()
+	return nil
+}
+
+// ping reports whether the jump host answers on client within timeout.
+func ping(ctx context.Context, client *ssh.Client, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res := make(chan error, 1)
+	go func() { _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); res <- err }()
+	select {
+	case err := <-res:
+		return err == nil
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// login connects to the jump host and authenticates.
+func (t *Tunnel) login(ctx context.Context) (*ssh.Client, error) {
 	hostKey, knownAlgorithms, err := t.kh.callback()
 	if err != nil {
 		return nil, err
@@ -283,13 +371,12 @@ func (t *Tunnel) connect(ctx context.Context) (*ssh.Client, error) {
 		return nil, err
 	}
 	_ = nc.SetDeadline(time.Time{})
-	client := ssh.NewClient(conn, chans, reqs)
-	t.client = client
-	go t.keepAlive(client)
-	return client, nil
+	return ssh.NewClient(conn, chans, reqs), nil
 }
 
+// keepAlive closes client when it is dead or the tunnel is closed.
 func (t *Tunnel) keepAlive(client *ssh.Client) {
+	defer t.drop(client)
 	done := make(chan struct{})
 	go func() { client.Wait(); close(done) }()
 	tick := time.NewTicker(keepAlive)
@@ -297,21 +384,14 @@ func (t *Tunnel) keepAlive(client *ssh.Client) {
 	for {
 		select {
 		case <-done:
-			t.drop(client)
+			return
+		case <-t.ctx.Done():
 			return
 		case <-tick.C:
-			res := make(chan error, 1)
-			go func() { _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); res <- err }()
-			select {
-			case err := <-res:
-				if err != nil {
-					t.drop(client)
-					return
-				}
-			case <-time.After(keepAlive):
-				t.drop(client)
+			if !ping(t.ctx, client, keepAlive) {
 				return
 			}
+			t.answered(client)
 		}
 	}
 }
@@ -326,15 +406,16 @@ func (t *Tunnel) drop(client *ssh.Client) {
 	client.Close()
 }
 
-// Close closes the SSH connection and every connection opened through it.
+// Close closes the SSH connection and every connection opened through it, and
+// ends an attempt to connect that is still running.
 func (t *Tunnel) Close() error {
+	t.cancel()
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.closed = true
-	if t.client != nil {
-		err := t.client.Close()
-		t.client = nil
-		return err
+	client := t.client
+	t.client = nil
+	t.mu.Unlock()
+	if client != nil {
+		return client.Close()
 	}
 	return nil
 }

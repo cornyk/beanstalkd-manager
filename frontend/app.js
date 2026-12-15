@@ -25,7 +25,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
 };
 const emptyModal = () => ({
-  type: '', value: '', key: '', ids: [], error: '', busy: false, confirmText: '',
+  type: '', value: '', key: '', ids: [], error: '', busy: false, confirmText: '', held: 0, what: '',
   form: null, test: null, testing: false, // editors
   hostKey: null, op: null, title: '', // host key prompt, long operations
 });
@@ -74,7 +74,7 @@ document.addEventListener('alpine:init', () => {
     // Layout: pane widths (null = default) and the collapsed connection list
     widths: loadWidths(), sideCollapsed: store.get('bsm-side') === 'collapsed', drag: null,
     // Modal, toasts
-    modal: emptyModal(),
+    modal: emptyModal(), endedOps: {},
     toasts: [], toastSeq: 0,
 
     icon, highlight, fmtDur, fmtNum, fmtSize,
@@ -99,6 +99,7 @@ document.addEventListener('alpine:init', () => {
       await api.ApplyLanguage(this.lang);
       window.runtime.EventsOn('op:progress', (p) => this.onOp(p, false));
       window.runtime.EventsOn('op:done', (p) => this.onOp(p, true));
+      window.runtime.EventsOn('conn:idle', (name) => this.onIdle(name));
       this.startTimer();
       await this.reloadConfig(false);
     },
@@ -141,17 +142,25 @@ document.addEventListener('alpine:init', () => {
       await this.applyState(await api.LoadConfig());
       if (!this.configError && manual) this.toast(this.t('cfg.reloaded'), 'ok');
     },
-    // applyState shows a (re)loaded config; the backend closed all connections.
+    // applyState shows a (re)loaded config. Connections that did not change stay
+    // open (st.kept), and so does the page of the open one.
     async applyState(st) {
       this.configPath = st.configPath;
       this.configError = st.error;
       this.configCreated = st.created;
       this.connections = st.connections || [];
-      this.status = {};
+      const kept = st.kept || [];
+      this.status = Object.fromEntries(Object.entries(this.status).filter(([name]) => kept.includes(name)));
       const keep = this.connInfo;
+      if (keep && this.ov && kept.includes(keep.name)) {
+        await this.refreshOverview(true);
+        return;
+      }
+      this.connSeq++; // ignore a connection attempt still running
+      this.connecting = false;
       this.resetServer();
       if (keep) await this.selectConn(keep.name);
-      else if (this.connections.length === 1) await this.selectConn(this.connections[0].name);
+      else this.conn = '';
     },
     async openConfig() {
       try { await api.OpenConfig(); } catch (e) { this.toast(errText(e), 'err'); }
@@ -172,13 +181,14 @@ document.addEventListener('alpine:init', () => {
           form = { ...form, ...f, authMode: f.authMode || 'agent', sshPassphrase: '', sshPassword: '', secretsFrom: name };
         } catch (e) { this.toast(errText(e), 'err'); return; }
       }
+      const held = name ? await api.ConsoleHeld(name) : 0;
       this.openModal('conn', name);
-      this.modal.form = form;
+      Object.assign(this.modal, { form, held });
     },
     duplicateConn() {
       const m = this.modal;
       m.form = { ...m.form, name: this.t('conn.copyOf', { name: m.key }) };
-      m.key = ''; m.test = null; m.error = '';
+      m.key = ''; m.test = null; m.error = ''; m.held = 0;
     },
     // Required fields of the connection form that are still empty (shown after
     // the first attempt to test or save).
@@ -231,7 +241,11 @@ document.addEventListener('alpine:init', () => {
         await this.testConn();
       } catch (e) { this.modal.test = { ok: false, text: errText(e) }; }
     },
-    askDeleteConn(name) { this.openModal('connDelete', name); },
+    async askDeleteConn(name) {
+      const held = await api.ConsoleHeld(name);
+      this.openModal('connDelete', name);
+      this.modal.held = held;
+    },
 
     // ---------- Server ----------
     resetServer() {
@@ -249,6 +263,42 @@ document.addEventListener('alpine:init', () => {
         this.consoleOpen = false;
       }
       await this.connect();
+    },
+    // disconnect closes a connection; the open one leaves the choice to the user.
+    // It asks first when the console would give back jobs it has reserved.
+    async disconnect(name, sure = false) {
+      if (!sure && await this.askHeld(name, 'conn')) return;
+      try { await api.Disconnect(name); } catch (e) { this.toast(errText(e), 'err'); return; }
+      this.clearStatus(name);
+      if (this.conn === name) {
+        this.connSeq++; // ignore a connection attempt still running
+        this.connecting = false; this.hostKeyPending = false; this.conn = '';
+        this.resetServer();
+        this.consoleOpen = false;
+      }
+      this.toast(this.t('conn.disconnected', { name }), 'ok');
+    },
+    // askHeld opens the confirmation if the console of name holds jobs. what is
+    // closed then: the whole connection ('conn') or the console ('console').
+    async askHeld(name, what) {
+      const n = await api.ConsoleHeld(name);
+      if (!n) return false;
+      this.openModal('disconnect', name);
+      Object.assign(this.modal, { what, held: n });
+      return true;
+    },
+    clearStatus(name) {
+      const { [name]: _, ...rest } = this.status;
+      this.status = rest;
+    },
+    // onIdle: the backend closed a connection that was not used for a while.
+    // The page stays as it is; the next request connects again.
+    onIdle(name) {
+      if (this.conn === name && !this.ov) return; // never connected: keep the error shown
+      this.clearStatus(name);
+      if (this.conn !== name) return;
+      this.consoleState = {};
+      this.toast(this.t('conn.idleClosed', { name }), 'info');
     },
     async connect() {
       const name = this.conn;
@@ -287,6 +337,7 @@ document.addEventListener('alpine:init', () => {
     },
     async refreshOverview(quiet = false) {
       const name = this.conn;
+      if (!name) return;
       this.refreshing = true;
       try {
         const ov = await api.Overview(name);
@@ -430,23 +481,21 @@ document.addEventListener('alpine:init', () => {
       await this.reloadDetail();
     },
     async reloadDetail() {
-      const id = this.detail.id;
-      if (!id) return;
-      this.detail.loading = true; this.detail.error = '';
+      // Compare the panel, not the ID: another server has jobs with the same IDs.
+      const d = this.detail;
+      if (!d.id) return;
+      d.loading = true; d.error = '';
       try {
-        const data = await api.GetJob(this.conn, id);
-        if (this.detail.id !== id) return;
+        const data = await api.GetJob(this.conn, d.id);
         // A job opens in the format its body matched (the backend lists the best
         // match first); reloading the same job keeps the tab.
-        const view = this.detail.data ? Math.min(this.detail.view, data.decoded.views.length - 1) : 0;
-        this.detail.data = data;
-        this.detail.view = view;
+        d.view = d.data ? Math.min(d.view, data.decoded.views.length - 1) : 0;
+        d.data = data;
       } catch (e) {
-        if (this.detail.id !== id) return;
-        this.detail.error = errText(e);
-        this.detail.data = null;
+        d.error = errText(e);
+        d.data = null;
       } finally {
-        if (this.detail.id === id) this.detail.loading = false;
+        d.loading = false;
       }
     },
     closeDetail() { this.detail = emptyDetail(); },
@@ -530,7 +579,7 @@ document.addEventListener('alpine:init', () => {
     formatJSON(pretty) {
       const f = this.modal.form;
       try {
-        f.body = JSON.stringify(JSON.parse(f.body), null, pretty ? 2 : 0);
+        f.body = indentJSON(f.body, pretty ? 2 : 0);
         this.modal.error = '';
       } catch (e) { this.modal.error = this.t('put.badJson', { err: e.message }); }
     },
@@ -564,11 +613,16 @@ document.addEventListener('alpine:init', () => {
       if (!id) return; // the user cancelled the file dialog
       this.openModal('op');
       Object.assign(this.modal, { title, op: { id, done: 0, total: 0, finished: false, error: '' } });
+      const ended = this.endedOps[id];
+      if (ended) this.onOp(ended, true);
     },
     onOp(p, finished) {
       const op = this.modal.op;
       if (!op || op.id !== p.id) {
-        if (finished) this.afterChange();
+        if (!finished) return;
+        // A quick operation can end before its dialog opens (see startOp).
+        this.endedOps[p.id] = p;
+        this.afterChange();
         return;
       }
       Object.assign(op, { done: p.done, total: p.total || op.total });
@@ -610,16 +664,17 @@ document.addEventListener('alpine:init', () => {
           this.consoleState = st;
           if (st.busy) this.consoleBusy = true;
         } catch (e) { this.toast(errText(e), 'err'); }
-        this.$nextTick(() => this.$refs.conInput?.focus());
+        // x-show displays the console in the next frame; before that it cannot get the focus.
+        requestAnimationFrame(() => requestAnimationFrame(() => this.$refs.conInput?.focus()));
       }
     },
-    async closeConsole(disconnect) {
-      if (disconnect) {
-        await api.ConsoleClose(this.conn);
-        this.consoleState = {};
-        this.consoleLog.push({ id: ++this.consoleSeq, cmd: this.t('con.disconnected'), reply: '', cls: 'muted' });
-        await this.refreshOverview(true);
-      }
+    async closeConsole(conn, sure = false) {
+      if (!sure && await this.askHeld(conn, 'console')) return;
+      await api.ConsoleClose(conn);
+      if (conn !== this.conn) return;
+      this.consoleState = {};
+      this.consoleLog.push({ id: ++this.consoleSeq, cmd: this.t('con.disconnected'), reply: '', cls: 'muted' });
+      await this.refreshOverview(true);
     },
     get consoleQuick() {
       const tb = this.tube || 'default';
@@ -687,10 +742,11 @@ document.addEventListener('alpine:init', () => {
     // tube list from their right edge, the job panel from its left edge.
     startDrag(which, ev) {
       const el = this.$refs[which];
-      if (!el) return;
+      if (!el || ev.button !== 0 || this.drag) return;
       const startX = ev.clientX, startW = el.getBoundingClientRect().width;
       this.drag = which;
       const move = (e) => {
+        if (!(e.buttons & 1)) return up(); // released outside the window
         const dx = e.clientX - startX;
         this.widths[which] = clampWidth(which, which === 'detail' ? startW - dx : startW + dx, el.parentElement);
       };
@@ -735,7 +791,7 @@ document.addEventListener('alpine:init', () => {
         return;
       }
       // Enter confirms dialogs without a form of their own (forms submit themselves).
-      if (ev.key === 'Enter' && ['hostKey', 'delete', 'clear', 'connDelete'].includes(this.modal.type) && !['TEXTAREA', 'BUTTON'].includes(tag)) {
+      if (ev.key === 'Enter' && ['hostKey', 'delete', 'clear', 'connDelete', 'disconnect'].includes(this.modal.type) && !['TEXTAREA', 'BUTTON'].includes(tag)) {
         ev.preventDefault(); this.confirmModal(); return;
       }
       if (ev.key === 'F5' || (mod && ev.key === 'r')) { ev.preventDefault(); this.refreshAll(); return; }
@@ -828,8 +884,15 @@ document.addEventListener('alpine:init', () => {
             this.closeModal();
             if (m.key && m.key === this.conn) this.conn = name; // follow a rename
             await this.applyState(st);
-            if (this.connections.some((c) => c.name === name)) await this.selectConn(name);
+            // Open a new connection; editing another one does not leave this page.
+            if (!m.key) await this.selectConn(name);
             this.toast(this.t('conn.saved'), 'ok');
+            break;
+          }
+          case 'disconnect': {
+            this.closeModal();
+            if (m.what === 'console') await this.closeConsole(m.key, true);
+            else await this.disconnect(m.key, true);
             break;
           }
           case 'connDelete': {

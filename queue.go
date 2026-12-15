@@ -556,7 +556,7 @@ func (a *App) PauseTube(name, tube string, seconds int64) error {
 
 // CopyText copies text to the clipboard.
 func (a *App) CopyText(text string) error {
-	return runtime.ClipboardSetText(a.ctx, text)
+	return clipboardSetText(a.ctx, text)
 }
 
 // SaveBody saves the raw body of job id to a file the user picks. It
@@ -567,7 +567,7 @@ func (a *App) SaveBody(name string, id uint64) (string, error) {
 		return "", err
 	}
 	body, _ := base64.StdEncoding.DecodeString(d.Body)
-	p, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+	p, err := saveFileDialog(a.ctx, runtime.SaveDialogOptions{
 		Title: i18n.T("dlg.savebody"), DefaultFilename: "job-" + uintStr(id) + ".bin",
 	})
 	if err != nil || p == "" {

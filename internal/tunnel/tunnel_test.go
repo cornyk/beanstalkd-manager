@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -221,6 +222,103 @@ func TestIntegrationReconnectAndTargetErrors(t *testing.T) {
 		t.Fatal("refused connection took too long")
 	}
 	stats(t, tun, target) // the tunnel is still usable
+}
+
+// After the computer slept the SSH connection is dead but silent. Opening a
+// connection must notice that quickly and log in again.
+func TestIntegrationSilentTunnel(t *testing.T) {
+	cfg, target := sshEnv(t)
+	defer func(d time.Duration) { checkTimeout = d }(checkTimeout)
+	checkTimeout = 500 * time.Millisecond
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	var conns atomic.Int32
+	var frozen atomic.Bool // the first connection stops carrying data
+	sshd := net.JoinHostPort(cfg.Host, "22")
+	go func() {
+		for {
+			in, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", sshd)
+			if err != nil {
+				return
+			}
+			first := conns.Add(1) == 1
+			pipe := func(dst, src net.Conn) {
+				buf := make([]byte, 32<<10)
+				for {
+					n, err := src.Read(buf)
+					if err != nil {
+						dst.Close()
+						return
+					}
+					if !first || !frozen.Load() {
+						dst.Write(buf[:n])
+					}
+				}
+			}
+			go pipe(in, out)
+			go pipe(out, in)
+		}
+	}()
+	addr := l.Addr().(*net.TCPAddr)
+	cfg.Host, cfg.Port = "127.0.0.1", addr.Port
+	cfg.Auth, cfg.Password = AuthPassword, os.Getenv("BSM_TEST_SSH_PASSWORD")
+	kh := trusted(t, cfg)
+	conns.Store(0)
+	tun := New(cfg, kh)
+	defer tun.Close()
+	stats(t, tun, target)
+	old := tun.client
+	later := func() {
+		tun.mu.Lock()
+		tun.seen = tun.seen.Add(-time.Hour)
+		tun.mu.Unlock()
+	}
+	later()
+	stats(t, tun, target)
+	if tun.client != old {
+		t.Fatal("a tunnel that still answers must be kept")
+	}
+	later()
+	frozen.Store(true)
+	start := time.Now()
+	stats(t, tun, target)
+	if d := time.Since(start); d > 5*time.Second || tun.client == old {
+		t.Fatalf("a silent tunnel must be replaced quickly (%v)", d)
+	}
+}
+
+// Close must not wait for a jump host that accepts connections but never
+// answers, and must end the attempt.
+func TestCloseWhileConnecting(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	tun := New(Config{Host: "127.0.0.1", Port: l.Addr().(*net.TCPAddr).Port, User: "u", Auth: AuthPassword, Password: "p"},
+		KnownHosts{Trust: filepath.Join(t.TempDir(), "known_hosts")})
+	res := make(chan error, 2)
+	for range 2 {
+		go func() { _, err := tun.Dial(ctx(t), "127.0.0.1:1"); res <- err }()
+	}
+	time.Sleep(200 * time.Millisecond)
+	start := time.Now()
+	tun.Close()
+	for range 2 {
+		if err := <-res; !errors.Is(err, net.ErrClosed) {
+			t.Errorf("Dial on a closed tunnel: %v", err)
+		}
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Close took %v", d)
+	}
 }
 
 func TestExpandHome(t *testing.T) {

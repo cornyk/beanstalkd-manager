@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ type console struct {
 
 	lastMu sync.Mutex
 	last   ConsoleState // state after the last command, shown while one runs
+	lastAt time.Time    // when last was read
 }
 
 func (c *console) close() {
@@ -82,7 +84,12 @@ func (a *App) consoleFor(s *server) (*console, error) {
 	}
 	ctx, cancel := a.reqCtx()
 	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
 	conn, err := s.pool.Open(ctx)
+	if err == nil && s.ctx.Err() != nil { // closed meanwhile
+		conn.Close()
+		err = net.ErrClosed
+	}
 	if err != nil {
 		return nil, friendly(err)
 	}
@@ -130,7 +137,7 @@ func (c *console) state(ctx context.Context) (st ConsoleState, err error) {
 	// runs out; keep the ones that are still reserved.
 	defer func() {
 		c.lastMu.Lock()
-		c.last = st
+		c.last, c.lastAt = st, wallNow()
 		c.lastMu.Unlock()
 	}()
 	kept := c.reserved[:0]
@@ -187,6 +194,7 @@ func (a *App) ConsoleSend(name, line, body, encoding string) (*ConsoleReply, err
 		return nil, i18n.Errorf("app.consolebusy")
 	}
 	defer con.mu.Unlock()
+	defer a.touch(s) // a reserve may have waited for long
 
 	if verb == "quit" {
 		con.close()
